@@ -84,7 +84,7 @@ you/app = ~/code/app/.env, ~/code/app/voice/.env -> voice/.env
 you/app = uv venv -q .venv && uv pip install -q -r requirements.txt --python .venv/bin/python
 
 [notify]
-events = In review, Blocked, replan, Done, slow, update, conflict, autopilot, over budget   ; 通知を出す出来事(これが既定)。空にすると出さない
+events = In review, Blocked, replan, Done, slow, update, conflict, autopilot, over budget, agent fallback   ; 通知を出す出来事(これが既定)。空にすると出さない
 ntfy =                    ; https://ntfy.sh/<トピック> を書くと、スマートフォンにも送る(既定は空)
 
 [digest]

@@ -1486,7 +1486,8 @@ class TaskTest(unittest.TestCase):
     # --- helpers ---
 
     def write_config(self, extra="", reviewer=False, replanner="", pass_env="", parallel="", review_retries="",
-                     readiness="off", review_mode="", re_review="", light_review="", review_stop_blocking=""):
+                     readiness="off", review_mode="", re_review="", light_review="", review_stop_blocking="",
+                     fallback=""):
         """readiness: off unless a test is about it (the default, warn, reads each Ready card's Issue once more);
         "" leaves it out, to the default."""
         cfg = self.root / ".config" / "task-hub" / "config.ini"
@@ -1498,6 +1499,7 @@ class TaskTest(unittest.TestCase):
                        + (f"replanner = {replanner}\n" if replanner else "")
                        + (f"pass_env = {pass_env}\n" if pass_env else "")
                        + (f"parallel = {parallel}\n" if parallel else "")
+                       + (f"fallback = {fallback}\n" if fallback else "")
                        + (f"review_retries = {review_retries}\n" if review_retries else "")
                        + (f"review_stop_blocking = {review_stop_blocking}\n" if review_stop_blocking else "")
                        + (f"review_mode = {review_mode}\n" if review_mode else "")
@@ -2895,6 +2897,46 @@ class TaskTest(unittest.TestCase):
         self.task("start", tid)
         self.assertEqual(self.wait(tid), "In review")
         self.assertEqual(len(self.agent_calls()), 1)
+
+    def test_a_card_whose_agent_is_not_ready_runs_with_the_fallback_and_keeps_its_agent(self):
+        bad = self.check_script("loggedout", ["OAuth session expired"], 1)
+        self.write_config(f"\n[check]\nfake = {bad}\n", reviewer="agent", fallback="other")
+        tid = self.new("ok")
+        self.task("start", tid)
+        self.assertEqual(self.wait(tid), "In review")
+        calls = self.agent_calls()
+        self.assertEqual([c["argv0"] for c in calls], [["--other"], ["--other"]])  # the review follows the run's agent
+        said = [c for c in self.comments(tid) if c.startswith("<!-- task-hub agent -->")]
+        self.assertEqual(len(said), 1)
+        self.assertIn('fake is not ready, so other runs it ([runner] fallback): agent "fake" is not ready', said[0])
+        self.assertIn("OAuth session expired", said[0])
+        self.assertEqual([e["event"] for e in self.events_of(tid) if e["event"] == "agent fallback"], ["agent fallback"])
+        card = json.loads(self.task("show", tid, "--json"))["task"]
+        self.assertIn(card["agent"], ("", "fake"))  # the next run tries the card's own agent first again
+
+    def test_no_ready_fallback_blocks_and_names_every_agent_tried(self):
+        bad = self.check_script("loggedout", ["Not logged in"], 1)
+        self.write_config(f"\n[check]\nfake = {bad}\nother = {bad}\n", fallback="other")
+        tid = self.new("ok")
+        self.task("start", tid)
+        self.assertEqual(self.status(tid), "Blocked")
+        self.assertEqual(self.agent_calls(), [])
+        why = self.comments(tid)[-1]
+        self.assertIn('agent "fake" is not ready', why)
+        self.assertIn("[runner] fallback other: not ready either", why)
+
+    def test_a_ready_agent_never_goes_to_the_fallback_and_a_typo_in_it_is_told_at_once(self):
+        self.write_config(fallback="other")
+        tid = self.new("ok")
+        self.task("start", tid)
+        self.assertEqual(self.wait(tid), "In review")
+        self.assertEqual([c["argv0"] for c in self.agent_calls()], [[]])
+        self.assertEqual([e for e in self.events_of(tid) if e["event"] == "agent fallback"], [])
+        self.write_config(fallback="nope")
+        typo = self.new("ok")
+        self.task("start", typo)
+        self.assertEqual(self.status(typo), "Blocked")
+        self.assertIn('unknown agent "nope" in [runner] fallback', self.comments(typo)[-1])
 
     def new_with_goal(self, goal):
         out = self.task("new", "--title", "Add hello", "--repo", "jyoka/app", "--goal", goal)
@@ -7746,6 +7788,21 @@ class TaskTest(unittest.TestCase):
         self.assertEqual(len(fixes), 1)
         self.assertIn("- hello.txt", fixes[0]["prompt"])
         self.assertIn("MODE:first", fixes[0]["prompt"])  # the task's Goal, so both features are kept
+
+    def test_the_conflict_fix_goes_to_the_fallback_when_the_cards_agent_is_logged_out(self):
+        self.queue_on()
+        first, second = self.in_review("first", "second")
+        self.task("merge", second)
+        self.task("merge", first)
+        self.assertIn("merged", self.task())  # second merges: first now conflicts with main
+        bad = self.check_script("loggedout", ["OAuth session expired"], 1)
+        self.write_config(f"[merge]\nqueue = on\n\n[check]\nfake = {bad}\n", fallback="other")
+        self.assertIn("started the conflict fix", self.task())
+        self.fix_ended(first)
+        fixes = [c for c in self.agent_calls() if "You resolve the merge conflicts" in c["prompt"]]
+        self.assertEqual([c["argv0"] for c in fixes], [["--other"]])
+        self.assertTrue(any(c.startswith("<!-- task-hub agent -->") for c in self.comments(first)))
+        self.assertIn(f"Resolved the conflicts of task/{first} with origin/main", self.comments(first)[-1])
 
     def test_a_conflict_the_agent_cannot_resolve_blocks_the_card_and_nothing_merges(self):
         self.queue_on()

@@ -89,6 +89,7 @@ REPORT_MARK = "<!-- task-hub report -->"
 REPLAN_MARK = "<!-- task-hub replan -->"
 READINESS_MARK = "<!-- task-hub readiness -->"  # `task check`'s verdict on the Goal; the last one counts
 MERGE_MARK = "<!-- task-hub merge -->"  # the merge queue's notes on the Issue: never the task's report
+AGENT_MARK = "<!-- task-hub agent -->"  # a comment on the Issue: the run went to a [runner] fallback agent
 LINK_MARK = "<!-- task-hub link -->"  # a comment on the personal Issue: where `task share` put the task's copy
 SHARED_MARK = "<!-- task-hub shared -->"  # the first line of the copy's body
 SHARE_NOTICE = "> task-hub overwrites this body from a personal task board. Please write in the comments instead."
@@ -122,7 +123,7 @@ WATCH_SECONDS = 60
 # "conflict": an In review PR that conflicts with its base now ([merge] queue = on);
 # "autopilot": a card [autopilot] moved to Ready or queued for merge in the human's place;
 # "over budget": a run used more than its budget (over_budget)
-NOTIFY_EVENTS = "In review, Blocked, replan, Done, slow, update, conflict, autopilot, over budget"
+NOTIFY_EVENTS = "In review, Blocked, replan, Done, slow, update, conflict, autopilot, over budget, agent fallback"
 ALWAYS_NOTIFY = {"reverted"}  # the merge queue undid a merge that turned the base red: told whatever [notify] events says
 # a line of the Goal that keeps [autopilot] off this one card, both its start and its merge (a note, a PRD, a step
 # only a human can do). Also as a list item, in emphasis or code, with a period: a miss would start the card.
@@ -680,7 +681,7 @@ def config():
                             "parallel": str(PARALLEL), "review_retries": str(REVIEW_RETRIES),
                             "review_stop_blocking": str(REVIEW_STOP_BLOCKING), "readiness": READINESS_DEFAULT,
                             "checker": "", "review_mode": "agent", "re_review": "delta",
-                            "light_review": "docs", "limit_resume": "on"},
+                            "light_review": "docs", "limit_resume": "on", "fallback": ""},
                  "agents": DEFAULT_AGENTS, "check": {}, "board": {}, "share": {},
                  "merge": {"queue": "off", "prefix": "off", "checks": "all", "ci_minutes": str(CI_MINUTES),
                            "rerun": str(MERGE_RERUNS)},
@@ -876,6 +877,46 @@ def check_ready(name):
             output = output.replace(os.environ[k], "***")
     tail = " | ".join(line.strip() for line in output.strip().splitlines()[-3:])
     raise RuntimeError(f'agent "{name}" is not ready: `{cmd}` {result}: {tail[-200:]}')
+
+
+def fallback_agents():
+    """[runner] fallback: the agents, in order, a run goes to when the card's own agent is not ready ([check])."""
+    names = [n for n in re.split(r"[\s,]+", config()["runner"].get("fallback", "")) if n]
+    for name in names:
+        if not config().has_option("agents", name):
+            raise RuntimeError(f'unknown agent "{name}" in [runner] fallback in {home(CONFIG)}')
+    return names
+
+
+def ready_agent(name):
+    """(agent, why): name when its [check] passes (why = ""), else the first [runner] fallback agent whose check
+    passes, with why = name's own failure. None ready: raise name's failure, the fallbacks tried named after it."""
+    others = fallback_agents()  # a typo is told on every start, not only on the day name is logged out
+    try:
+        check_ready(name)
+        return name, ""
+    except RuntimeError as e:
+        why = str(e)
+    tried = []
+    for other in others:
+        if other == name:
+            continue
+        try:
+            check_ready(other)
+            return other, why
+        except RuntimeError:
+            tried.append(other)
+    raise RuntimeError(why + (f"; [runner] fallback {', '.join(tried)}: not ready either" if tried else ""))
+
+
+def tell_fallback(t, wanted, why):
+    """Say on the Issue and in EVENTS that the run went to t["agent"] in place of the card's agent. The card keeps its
+    agent: the next run tries it first again. A failing comment never costs the run."""
+    reason = f'{wanted} is not ready, so {t["agent"]} runs it ([runner] fallback): {why}'
+    with contextlib.suppress(RuntimeError, OSError):
+        comment(t, f"{AGENT_MARK}\n\n## Agent\n\n{reason}\n\nThe card keeps agent {wanted}: the next run tries it "
+                   f"first. Log {wanted} in again, or set the card's agent to {t['agent']}.\n")
+    emit(t, "agent fallback", reason=reason)
 
 
 def sandbox_mode():
@@ -2363,8 +2404,10 @@ def launch(t):
         re_review()
         light_review()
     check_sandbox()
-    for name in dict.fromkeys([t["agent"], helper_agent(t, "reviewer"), helper_agent(t, "replanner")]):
-        if name:  # before the worktree and before any credit is spent
+    wanted = t["agent"]  # before the worktree and before any credit is spent; a reviewer of "agent" follows it
+    t["agent"], passed_over = ready_agent(wanted)
+    for name in dict.fromkeys([helper_agent(t, "reviewer"), helper_agent(t, "replanner")]):
+        if name and name != t["agent"]:
             check_ready(name)
     wt = ensure_worktree(t)
     copy_env_files(t, wt)
@@ -2398,6 +2441,8 @@ def launch(t):
     # the last run's: a resume reads them only from this run
     for f in (retry_file(t), review_state_file(t), finish_file(t), held_report_file(t)):
         f.unlink(missing_ok=True)
+    if passed_over:
+        tell_fallback(t, wanted, passed_over)
     start_run(t, IN_PROGRESS)
 
 
@@ -6295,7 +6340,10 @@ def launch_fix(t, base, head):
     t["agent"] = t.get("agent") or config()["runner"]["agent"]
     if not config().has_option("agents", t["agent"]):
         raise RuntimeError(f'unknown agent "{t["agent"]}" on the card')
-    check_ready(t["agent"])
+    wanted = t["agent"]
+    t["agent"], passed_over = ready_agent(wanted)
+    if passed_over:
+        tell_fallback(t, wanted, passed_over)
     wt = merge_worktree(t, head)
     LOGS.mkdir(parents=True, exist_ok=True)
     # `started` stays the last run's: a re-run's prompt gets the comments since then, the review of the PR included
