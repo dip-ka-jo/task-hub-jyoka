@@ -500,6 +500,11 @@ if "PIRECORDS" in prompt:  # ... or the way pi does
 mode = re.findall(r"MODE:(\w+)", prompt)[-1]  # the latest goal wins (re-runs keep the old report below it)
 report = "## Report\n\nAdded hello.txt. Ran the tests: 3 passed.\n\n## Please review\n\n- hello.txt: wording\n"
 print(f"fake agent working, mode {mode}")
+for kind in re.findall(r"\bNOTES=(\w+)", prompt)[:1]:  # leaves working notes, as worker/PROMPT.md asks (not once resumed)
+    if "# Resumed" not in prompt and "# Automated review feedback" not in prompt:
+        Path(".task-notes.md").write_bytes({"ok": b"## Done\nNOTE-MARKER-7 parser written\n## Next\ntests\n",
+                                           "empty": b"  \n", "bad": b"NOTE-MARKER-7 \xff\xfe\x00 broken \xc3(\n",
+                                           "huge": b"NOTE-MARKER-7 " + b"x" * 20000 + b" TAIL-END\n"}[kind])
 if mode in ("limit", "limitodd") and "# Resumed" not in prompt:  # Claude Code at its 5-hour limit; odd: no time said
     print("You've hit your session limit · " + ("resets 7:40am (Asia/Tokyo)" if mode == "limit" else "try again later"))
     sys.exit(1)
@@ -680,7 +685,8 @@ prompt = sys.argv[-1]
 ''' + RUN_STAGE + r'''
 with open(os.environ["TASK_TEST_REVIEW_CALLS"], "a") as f:
     f.write(repr({"argv0": sys.argv[1:-1], "cwd": os.getcwd(), "prompt": prompt, "stage": run_stage(prompt),
-                  "report": Path(".task-report.md").exists()}) + "\n")  # what an `ls -a` in the worktree shows
+                  "report": Path(".task-report.md").exists(),
+                  "notes": Path(".task-notes.md").exists()}) + "\n")  # what an `ls -a` in the worktree shows
 if "USAGE" in prompt:
     import subprocess
     subprocess.run([os.environ["TASK_TEST_TRANSCRIPT"], "reviewer"], check=True)
@@ -6335,6 +6341,115 @@ os.execv(real, [real, *sys.argv[1:]])
         self.assertIn("Resumed once at retry: the run process is gone.", last)
         record = self.metrics(1)[-1]
         self.assertEqual((record["resumed"], record["retried"], record["reviews"]), (["retry"], True, ["pass"]))
+
+    # --- the agent's working notes (.task-notes.md), given back to it when it is resumed ---
+
+    def notes_file(self, tid):
+        return Path(self.run_state(tid)["worktree"]) / ".task-notes.md"
+
+    def test_notes_go_into_a_resume_in_place_and_a_resume_from_sync(self):
+        """lld.md 9: the agent's own notes follow # Resumed, in both ways a run is resumed; the PR never has them,
+        and a run that ends with its report deletes them."""
+        for how in ("in place", "from sync"):
+            with self.subTest(how):
+                tid = self.new("slow NOTES=ok")
+                self.task("start", tid)
+                self.wait_for(lambda: "waiting" in self.task("log", tid))
+                before = len(self.agent_calls())
+                if how == "in place":
+                    os.killpg(int(self.run_state(tid)["agent_pid"]), signal.SIGKILL)
+                else:
+                    self.kill_run_and_agent(tid)
+                    self.task()
+                self.assertEqual(self.wait(tid), "In review")
+                prompt = self.agent_calls()[before]["prompt"]
+                self.assertIn("# Resumed", prompt)
+                self.assertRegex(prompt, r"# Your notes from before\n\n.*the files are right\.\n\n## Done\nNOTE-MARKER-7")
+                self.assertNotIn("# Your notes from before", self.agent_calls()[before - 1]["prompt"])
+                self.assertEqual(self.origin_files(f"task/{tid}"), ["README.md", "hello.txt"])
+                self.wait_for(lambda: not self.notes_file(tid).exists())  # the run ended with its report
+
+    def test_notes_of_a_run_that_ended_without_a_report_go_into_the_next_start(self):
+        """Resumed once and stopped again: Blocked. The notes stay, and the person's restart gives them to the agent."""
+        tid = self.new("frozen NOTES=ok")
+        self.task("start", tid)
+        self.kill_run_and_agent(tid)
+        self.task()
+        self.wait_for(lambda: len(self.agent_calls()) == 2 and self.run_state(tid).get("agent_pid"))
+        self.kill_run_and_agent(tid)
+        self.task()
+        self.assertEqual(self.status(tid), "Blocked")
+        self.assertIn("NOTE-MARKER-7", self.notes_file(tid).read_text())
+        self.task("start", tid)
+        self.wait_for(lambda: len(self.agent_calls()) == 3)
+        prompt = self.agent_calls()[2]["prompt"]
+        self.assertNotIn("# Resumed", prompt)
+        self.assertIn("# Your notes from before", prompt)
+        self.assertIn("## Done\nNOTE-MARKER-7", prompt)
+
+    def test_notes_of_a_run_that_ended_with_its_report_are_not_given_to_the_next_run(self):
+        tid = self.new("ok NOTES=ok")
+        self.task("start", tid)
+        self.assertEqual(self.wait(tid), "In review")
+        self.wait_for(lambda: not self.notes_file(tid).exists())
+        self.assertEqual(self.origin_files(f"task/{tid}"), ["README.md", "hello.txt"])
+        self.move(tid, "Ready")
+        self.task()
+        self.wait_for(lambda: len(self.agent_calls()) == 2)
+        self.assertNotIn("NOTE-MARKER-7", self.agent_calls()[1]["prompt"])
+
+    def test_a_reviewer_never_sees_the_notes_and_a_run_cut_short_in_review_keeps_them(self):
+        self.write_config(reviewer=True)
+        tid = self.new("ok REVIEW=edithang NOTES=ok")
+        self.task("start", tid)
+        self.kill_run_during_review(tid)
+        held = self.root / ".local/share/task-hub/prompts" / f"{tid}-notes.md"
+        self.assertIn("NOTE-MARKER-7", held.read_text())  # out of the worktree, not lost
+        self.assertFalse(self.notes_file(tid).exists())
+        self.task()
+        self.assertEqual(self.wait(tid), "In review")
+        calls = self.reviewer_calls()
+        self.assertEqual(len(calls), 2)
+        for call in calls:
+            self.assertFalse(call["notes"])
+            self.assertNotIn("NOTE-MARKER-7", call["prompt"])
+            self.assertNotIn(".task-notes.md", call["prompt"])
+        self.assertEqual(len(self.agent_calls()), 1)
+        self.assertFalse(held.exists())
+
+    def test_a_resume_goes_on_with_notes_that_are_empty_broken_or_too_big(self):
+        for kind in ("empty", "bad", "huge"):
+            with self.subTest(kind):
+                tid = self.new(f"slow NOTES={kind}")
+                self.task("start", tid)
+                self.wait_for(lambda: "waiting" in self.task("log", tid))
+                before = len(self.agent_calls())
+                os.killpg(int(self.run_state(tid)["agent_pid"]), signal.SIGKILL)
+                self.assertEqual(self.wait(tid), "In review")
+                prompt = self.agent_calls()[before]["prompt"]
+                self.assertIn("# Resumed", prompt)
+                if kind == "empty":
+                    self.assertNotIn("# Your notes from before", prompt)
+                else:
+                    self.assertIn("NOTE-MARKER-7", prompt)
+                if kind == "bad":
+                    self.assertNotIn("\x00", prompt)
+                if kind == "huge":
+                    self.assertIn("(cut at 6000 characters)", prompt)
+                    self.assertNotIn("TAIL-END", prompt)
+
+    def test_notes_are_read_the_way_the_report_is(self):
+        """[sandbox] mode = user: read_notes, hide_notes and unhide_notes go through shared_read/shared_write, as the
+        report does, so a link the agent put there leads only to what its user could read (no Linux user needed)."""
+        src = (Path(__file__).resolve().parents[1] / "bin/task_hub.py").read_text()
+        body = lambda name: src.split(f"def {name}(", 1)[1].split("\ndef ", 1)[0]
+        self.assertIn("agent_file(", body("read_notes"))
+        self.assertIn("shared_read(", body("hide_notes"))
+        self.assertIn("shared_unlink(", body("hide_notes"))
+        self.assertIn("shared_write(", body("unhide_notes"))
+        for name in ("read_notes", "hide_notes", "unhide_notes"):
+            self.assertNotIn(".read_text(", body(name).replace("held.read_bytes", ""))
+            self.assertNotIn("NOTES_FILE).read", body(name))
 
     def test_a_run_in_herdr_is_resumed_in_a_new_tab(self):
         self.use_herdr(workspaces=[("w2", "別のプロジェクト")])

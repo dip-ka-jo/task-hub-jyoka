@@ -84,7 +84,9 @@ REVIEW_FILE = ".task-review.md"
 # (it reached a PR in jyoka/tasks#43)
 REPLAN_FILE = ".task-replan.md"
 READINESS_FILE = ".task-readiness.md"  # what each Goldfish of `task check` writes, in a worktree of its own
-NEVER_COMMIT = [REPORT_FILE, REVIEW_FILE, REPLAN_FILE, READINESS_FILE, "__pycache__/", "*.pyc"]
+NOTES_FILE = ".task-notes.md"  # the agent's working notes for a resume: never committed, never shown to a reviewer
+NOTES_LIMIT = 6000  # characters of them that go into a prompt
+NEVER_COMMIT = [REPORT_FILE, NOTES_FILE, REVIEW_FILE, REPLAN_FILE, READINESS_FILE, "__pycache__/", "*.pyc"]
 REPORT_MARK = "<!-- task-hub report -->"
 REPLAN_MARK = "<!-- task-hub replan -->"
 READINESS_MARK = "<!-- task-hub readiness -->"  # `task check`'s verdict on the Goal; the last one counts
@@ -2899,11 +2901,56 @@ def elapsed_seconds(etime):
     return int(days or 0) * 86400 + parts[0] * 3600 + parts[1] * 60 + parts[2]
 
 
-def resume_prompt(prompt, stage, why):
+def resume_prompt(prompt, stage, why, notes=""):
     """The prompt of an agent started again after it was cut short: all of its first prompt, then # Resumed
-    (worker/PROMPT.md), enough to work from without the conversation, which the agent may not have kept."""
+    (worker/PROMPT.md), enough to work from without the conversation, which the agent may not have kept, then its
+    own notes (read_notes) if it left any."""
     return "\n".join([prompt.rstrip("\n"), "", instruction_parts(WORKER_PROMPT)[2], "",
-                      f"It stopped during: {stage} ({interrupted_text(why)})", ""])
+                      f"It stopped during: {stage} ({interrupted_text(why)})", "", *notes_section(notes)])
+
+
+def read_notes(t):
+    """The agent's working notes (NOTES_FILE) for a prompt: "" when there are none, they are empty, or unreadable;
+    read as the agent's user ([sandbox] on) like its report; control characters dropped, cut at NOTES_LIMIT."""
+    try:
+        text = agent_file(Path(t["worktree"]) / NOTES_FILE) or ""
+    except OSError:
+        return ""
+    text = "".join(c for c in text if c in "\n\t" or c >= " ").strip()
+    return text if len(text) <= NOTES_LIMIT else text[:NOTES_LIMIT].rstrip() + f"\n(cut at {NOTES_LIMIT} characters)"
+
+
+def notes_section(notes):
+    """The lines that give an agent its own earlier notes ([] for none)."""
+    if not notes:
+        return []
+    return ["# Your notes from before", "",
+            f"You wrote these in {NOTES_FILE} before the run stopped. If they disagree with `git diff` or the files,"
+            " the files are right.", "", notes, ""]
+
+
+def held_notes_file(t):
+    """The agent's notes while a reviewer runs (hide_notes): out of the worktree the reviewer inspects."""
+    return DATA / "prompts" / f"{t['id']}-notes.md"
+
+
+def hide_notes(t):
+    """Move the notes out of the worktree until unhide_notes: a reviewer must not be led by the agent's thinking, and
+    would find the file with one `ls -a`. The bytes are kept as they are."""
+    wt = Path(t["worktree"])
+    data = shared_read(wt / NOTES_FILE)
+    if data is not None:
+        held_notes_file(t).parent.mkdir(parents=True, exist_ok=True)
+        held_notes_file(t).write_bytes(data)
+        shared_unlink(wt / NOTES_FILE)
+
+
+def unhide_notes(t):
+    """Put back the notes hide_notes moved out; also those a run cut short during a review left there."""
+    held = held_notes_file(t)
+    if held.exists():
+        shared_write(Path(t["worktree"]) / NOTES_FILE, held.read_bytes())
+        held.unlink()
 
 
 def prompt_file(t):
@@ -4183,6 +4230,7 @@ def run_review(t, report, say, usage=None, state=None):
 
     def launch(prompt, label, hide=mode == "goldfish"):
         shared_unlink(wt / REVIEW_FILE)
+        hide_notes(t)  # in every review mode
         if hide:  # out of the prompt, and out of the worktree the auditor (light reviewer, re-reviewer) inspects
             hide_report(t)
         try:
@@ -4191,6 +4239,7 @@ def run_review(t, report, say, usage=None, state=None):
             return review_result(label, code, release_snapshot(t, snap), agent_file(wt / REVIEW_FILE))
         finally:
             unhide_report(t)
+            unhide_notes(t)
     sent = state.get("sent", [])
     scope, note, since = review_scope(t, state)
     light = light_scope(t) if scope == "full" else ""
@@ -4378,7 +4427,10 @@ def run_worker(t, prompt, stage, label, say, record, resumed_why=""):
     resumed_why: this `_run` was itself started again (relaunch) to go on with it, cut short for that reason."""
     if resumed_why:
         return run_resumed_worker(t, prompt, stage, label, say, record, resumed_why)
-    code = run_agent_process(t["agent"], prompt, Path(t["worktree"]), say, label, record["usage"], t,
+    first = prompt  # a resume goes on from the prompt without these notes: it reads the notes as they are then
+    if stage == "agent":  # notes already there are an earlier run's that ended without a report
+        first = "\n".join([prompt.rstrip("\n"), "", *notes_section(read_notes(t))])
+    code = run_agent_process(t["agent"], first, Path(t["worktree"]), say, label, record["usage"], t,
                              session=start_session(t, stage))
     # Windows: an exit code never says a signal ended it
     if WINDOWS or code >= 0 or t.get("agent_stopped") or int(t.get("resumes") or 0) >= MAX_RESUMES:
@@ -4403,7 +4455,7 @@ def run_resumed_worker(t, prompt, stage, label, say, record, why):
     The resume command gets the {session} of the launch cut short at stage (none recorded: a new one); [agents]
     <agent>, a new session, always a new one: claude's --session-id refuses one in use."""
     wt = Path(t["worktree"])
-    text = resume_prompt(prompt, stage, why)
+    text = resume_prompt(prompt, stage, why, read_notes(t))
     session = t.get("session") if t.get("session_role") == stage and has_resume_command(t["agent"]) else ""
     code = run_agent_process(t["agent"], text, wt, say, f"{label}, resumed", record["usage"], t, resume=True,
                              session=session or start_session(t, stage))
@@ -5119,6 +5171,7 @@ def run_task(t, say):
     for name in (REPORT_FILE, REVIEW_FILE, REPLAN_FILE):
         if not (name == REPORT_FILE and stage in ("review", "finishing")):  # there, the report is the agent's
             shared_unlink(wt / name)
+    unhide_notes(t)  # a run cut short during a review had moved them out
     if stage in ("review", "finishing"):
         unhide_report(t)  # a run cut short while a Goldfish auditor or a light reviewer ran had moved it out
     else:
@@ -5189,6 +5242,8 @@ def run_task(t, say):
                         again=stage == "finishing", review_verdict=record["review_verdict"])
         record.update(pr_size(t, wt))
         shared_unlink(wt / REPORT_FILE)  # only once it is safely on GitHub
+        if report.strip():  # a run that ended without a report keeps its notes for the next start
+            shared_unlink(wt / NOTES_FILE)
         if status == BLOCKED:
             record["blocked_by"] = ("no report" if not report.strip() else "review" if review_blocked
                                     else "agent" if AgentReport(report).blocked else "no changes")

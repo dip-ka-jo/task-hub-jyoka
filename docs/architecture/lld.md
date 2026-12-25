@@ -388,6 +388,21 @@ flowchart TB
 | `retry` | 差し戻しのプロンプト(`prompts/<id>-retry.md`)で、エージェントを再開のコマンドで起動。`review_attempt` はその差し戻しの番号。そのあと次のレビュー |
 | `finishing` | `prompts/<id>-finish.json`(`review_loop` の結果とエージェントの終了コード)で `finish` をもう一度。commit、push、PR は同じ結果になる。Issue の最後のレポートが「Resumed once」の行のほかは同じ本文なら、コメントを書かない |
 
+再開のエージェントのプロンプトの終わりには、エージェント自身の作業メモ(worktree の `.task-notes.md`、`NOTES_FILE`)の中身が
+「# Your notes from before」として入ります(`read_notes`、`notes_section`)。`worker/PROMPT.md` が、方針を決めたとき、まとまった
+変更を終えたとき、長いテストの前に、全体を書き直すよう頼みます。メモは `git info/exclude`(`NEVER_COMMIT`)に入り、コミットも
+PR も Issue も通知も通りません。レポートと同じ `agent_file`(`[sandbox] mode = user` ではエージェントのユーザーとして読む)で
+読み、制御文字を落とし、`NOTES_LIMIT`(6000 文字)で切ります(切ったら `(cut at 6000 characters)`)。ない、空、読めないときは
+節を足さず、再開は今までどおり進みます。`runs/<id>.json` の項目と `MAX_RESUMES` は変わりません。
+- reviewer には見せません。`run_review` の `launch` が起動の前に `hide_notes` で `prompts/<id>-notes.md` へバイトのまま移し、
+  終わったら(`finally`)`unhide_notes` で戻します。レビューの途中で実行が止まっても、次の `task _run` が最初に戻します。
+- レポートがある実行が `finish` を終えたあと、`task _run` がメモを消します。レポートなしで終わった実行(2 回目に落ちた
+  Blocked など)のメモは残り、人が始め直した実行の最初の起動(`run_worker` の `agent` の段階)が、同じ節で渡します。
+  再開(`run_resumed_worker`)は、そのときのメモを読み直します。
+- kiro の `--resume` は使いません。kiro-cli 3.14.0 の `--resume` は「そのフォルダーの最新の会話」で、同じ worktree で動く
+  reviewer の会話が最新になりうるため、実装した AI の会話とは限りません(`--resume-id` なら指せますが、task-hub が kiro の
+  会話の ID を知る手段がまだありません)。別のカードにするかは人が決めます。
+
 再開した実行の Issue のレポート(`finish`、`report_comment`)には、`Resumed once at <段階>: <理由>.` の 1 行が入ります
 (`resumed_line`)。`finishing` で止まったときに、レポートがもう Issue にあれば書き直さないので、その行は入りません
 (出来事 `resumed` とログには残ります)。
@@ -844,6 +859,7 @@ sequenceDiagram
 | `share/prompts/<id>-comments.md` | `launch`(渡す人のコメントがあるときだけ。ないときは消す) | `build_review_prompt`、`build_re_review_prompt` | Markdown(`comments_text`) |
 | `share/prompts/<id>-retry.md` | `review_loop`(差し戻しの前)。`launch` が消す | 再開した `task _run`(`retry` から) | Markdown(差し戻しのプロンプト) |
 | `share/prompts/<id>-review.json` | `review_loop`(差し戻しの前)、`review_retry`(差し戻しのあと)。`launch` が消す | 再開した `task _run`(`review`、`retry` から)の `review_stop` | JSON。`sent`(差し戻した指摘の列)、`sizes`(差し戻しごとに変えた行数)、`tree`(今の差し戻しの前の worktree の tree。`[runner] re_review = delta` のレビューの差分の起点)、`fixes` と `minor`(差し戻した前のレビューの blocking と Known issues。delta のレビューに渡す。古いファイルにない欄は空で、`fixes` が空なら `sent` を渡す) |
+| `share/prompts/<id>-notes.md` | `hide_notes`(reviewer を起動する前に、worktree の `.task-notes.md` をバイトのまま移す)。`unhide_notes`(reviewer が終われば、すべての `task _run` の最初)が戻して消す | `unhide_notes` | エージェントの作業メモ(Markdown)。worktree の `.task-notes.md` は、レポートがある実行の終わりに消す |
 | `share/prompts/<id>-report.md` | `hide_report`(goldfish の視点、light と delta のレビュアーを起動する前に、worktree の `.task-report.md` を移す)。`unhide_report`(視点が終われば、`review`、`finishing` から再開した `task _run`)が worktree に戻して消す。`launch` と、ほかの段から始まる `task _run` も消す | `unhide_report`、`sync`(死んだ実行のレポートを Issue に書くとき) | Markdown(実装エージェントのレポート) |
 | `share/prompts/<id>-finish.json` | `task _run`(`finishing` の前)。`launch` が消す | 再開した `task _run`(`finishing` から) | `{code, review, blocked, verdict}`: エージェントの終了コード、自動レビューの節、レビューの Blocked の理由、Review 欄に入れる最後の判定(レビューがなければ空。古い記録にはない) |
 | `state/install-manifest.json` | Mac: `kiro/install.sh`、`note_install_copy`(フックとワークフローの SHA-256 だけ)。Windows: `windows/install.ps1`、`note_install_copy` | アンインストール、診断、インストーラ自身 | JSON。`python`(`task` が使う Python)、`installed`(インストーラが置いたものだけ。すでにあった git、Python、gh は書かない。`uv-python` は uv にその版がなかったときだけ。`git-credential` はインストーラの gh を git のログインに使う設定をしたときの gh。アンインストールはその gh を指す `credential.<URL>.helper` だけを外す。Mac も同じ)、`sha256`。Windows の `installed` は `git`、`git-path`、`uv`、`uv-python`、`gh`、`git-credential`、`kiro-cli`、`kiro-cli-path`、`task-hub`、`task`(`task.cmd`)、`task-sh`(Git Bash 用)、`user-path`(`*-path` はユーザーの PATH に足した項目)、`config`(作ったときだけ)、`kiro-skill-task`、`kiro-skill-chief`(ジャンクション)、`kiro-steering`、`kiro-hook`、`kiro-workflow`(コピー。`sha256` に中身。フックとワークフローは `task _kiro-copy` が書く Windows の形)、`kiro-settings`(Workflows を有効にした settings.json。消さない)、`watch`(`scheduled-task:task-hub watch` か、スタートアップの `.lnk`)、`slack-triage`(`slack-triage.cmd`)、`slack-triage-autostart`(`scheduled-task:task-hub slack-triage` か `.lnk`) |
@@ -1229,6 +1245,9 @@ GitHub と話す呼び出しは `run(..., timeout=)` で時間を区切ります
 31. 返事のない `gh` や、GitHub へつなぐ `git` は `NET_SECONDS` で止まり、子も孫も残らず、`task watch` は 1 行の `error:` を出して次の回に進む。
     時間切れの書き込みはすぐやり直さず、カードを Blocked にも二重に始めもしない(`test_watch_goes_on_when_gh_never_answers`、
     `test_a_write_that_timed_out_is_not_done_twice`)
+32. 作業メモ `.task-notes.md` は、コミット、PR、Issue、通知、reviewer のプロンプトと worktree のどれにも出ない。レビューの前後で
+    中身は変わらず、レビュー中に止まっても残る。ない、空、壊れた文字、`NOTES_LIMIT` より大きいメモでも再開は進む。
+    メモは再開のプロンプトと、レポートなしで終わった実行の次の開始のプロンプトに入り、レポートがある実行の終わりに消える
 
 ## 10. テストの仕組み
 
