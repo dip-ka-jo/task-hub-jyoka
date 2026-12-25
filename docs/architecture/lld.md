@@ -932,7 +932,7 @@ GitHub に置く task-hub の印: Issue のコメントの先頭の `<!-- task-h
 | 開く | `task show <id> --json` | 要対応のカード(`decidable`: In review、wait for merge、Blocked。段階つきも)の行の `taskHub.card.decide`、または番号。番号は数字だけ。1 枚に 1 つのタブで、開き直すとそのタブを前に出して読み直す |
 | レポートを分ける | `parseReport`(task-gpui の `report.rs` の `parse` と同じ分け方) | `## Blocked`、`## Report` の `### Summary`、`### How to check it yourself`、`### Details`(知らない `###` と `##` も Details へ)、`## Please review` の一番上の項目と `Learning route:`、`## Automated review` の機械が読む 1 行(なければ `Verdict:` の行)、最後の `PR:` の行。コードの囲みの中の見出しは見出しにしない |
 | チェック | globalState の `taskHub.ticks` | `{"<id>": {reported, ticked: [項目の文]}}`。`reported` が今のレポートの `createdAt` と同じものだけを付ける。付けると、そのカードの古いものを置き換える |
-| 操作 | `argsOf`: `merge <id>`、`send-back <id> -`、`comment <id> -` | `applies`: 承認は PR のある In review と Blocked、差し戻しは In review、wait for merge、Blocked、メモはどれでも。承認と差し戻しはモーダルで確かめる。文は標準入力で、差し戻しとメモは空なら動かさない。1 つのタブで同時に 1 つ |
+| 操作 | `argsOf`: `merge <id>`、`send-back <id> -`、`comment <id> -`、`start <id>`(もう一度。ボードの行の始める)、`done <id>`(完了にする。ボードの行の取り消す) | `applies`: 承認は PR のある In review と Blocked、差し戻しは In review、wait for merge、Blocked、メモはどれでも、もう一度は Blocked、完了にするは PR のない In review、始めるは Backlog、取り消すは Backlog と Blocked。メモ以外はモーダルで確かめる。`startNote` が `task start` の出力から、始まったか(`status: In progress`)、Ready のまま待っているかを言う。同じカードは確かめている間も動いている間も 1 つだけ。文は標準入力で、差し戻しとメモは空なら動かさない。1 つのタブで同時に 1 つ |
 | 済んだあと | ボードの更新(`--max-age 0`)、`task show --json` | 成功: 結果を出し、文を消し、読み直す。失敗: `task` の出力を出し、文を残し、読み直さない。タブを閉じていたら通知 |
 
 - 画面が読むのは同梱の `decide.js` と `decide.css` だけ(CSP の `script-src` は nonce)。Markdown は `markdown.api.render`
@@ -992,7 +992,7 @@ GitHub に置く task-hub の印: Issue のコメントの先頭の `<!-- task-h
 | つないだタスクの写し(4.6): `TEAM_CARD_QUERY`、列が変わるときだけ `item-edit`、`gh issue edit`、`gh issue comment`、`gh issue close` | GraphQL、gh | Status の変化 1 回につき GraphQL 1 + mutation 0〜1。開始ごとに `issue edit` 1、task-hub のコメントごとに 1、閉じるとき 1 | つないだタスクの Status が変わるとき、開始、コメント、閉じるときだけ。つなぎ先は読み直さない。つないでいないタスクと、動かないタスクの毎分の同期では呼ばない |
 | `task list`(Kiro の拡張) | 子プロセス(`src/task.ts` の `execTask`)。Mac は `~/.local/bin/task`、Windows は `~\.local\bin\task.cmd` を `cmd.exe` で(Node は .cmd をシェルなしで動かせない。引数は `list` と `--max-age 0` だけ) | `task list` と同じ | 1 分ごと、更新ボタン |
 | `task show <id> --json`(Kiro の拡張の判断の画面) | 同じ子プロセス。60 秒で止める | `task show` と同じ(`issue()` の `gh issue view` 1 回とボードの読み) | 人が判断の画面を開いたとき、「読み直す」、操作が済んだあと |
-| `task merge <id>`、`task send-back <id> -`、`task comment <id> -`(Kiro の拡張の判断の画面) | 同じ子プロセス。文は標準入力。5 分で止める | それぞれのコマンドと同じ。済んだらボードの読み直し(`task list --max-age 0`)と `task show --json` を 1 回ずつ | 人がボタンを押して確かめたときだけ |
+| `task merge <id>`、`task send-back <id> -`、`task comment <id> -`、`task start <id>`、`task done <id>`(Kiro の拡張の判断の画面とボードの行) | 同じ子プロセス。文は標準入力。5 分で止める | それぞれのコマンドと同じ。済んだらボードの読み直し(`task list --max-age 0`)と `task show --json` を 1 回ずつ | 人がボタンを押して確かめたときだけ |
 | ボードの拡張の更新(`kiro_extension`): IDE の CLI の `--list-extensions --show-versions`、古ければ `gh release download <tag> -p task-hub-board-<版>.vsix` と `--install-extension <vsix> --force` | 子プロセス(`ide_clis` が PATH の `kiro`、`code` と、Mac のアプリの中、Windows の `%LOCALAPPDATA%\Programs` から IDE ごとに 1 つ)。1 回 120 秒で止める | GitHub はリリースのファイルの読み 1 回(gh。拡張が古い IDE があるときだけ)。API の点数は使わない | `task update`、インストーラの 9 の段階 |
 | `git merge-base`、`diff`、`ls-files`、`cat-file` など(読むだけ) | git(Kiro の拡張。`src/inspect.ts` の `READ_ONLY` だけ、index の写しで) | - | 人が変更のタブを開いたとき |
 | エージェントの CLI(`[agents]` のコマンド) | 子プロセス(自分のプロセスグループ。stdout と stderr を 1 行ずつ読む) | エージェント側の課金 | 実行ごと(agent、retry、reviewer、replanner)。`[runner] review_mode = goldfish` ではレビューごとに視点の数(既定 2 体、順に)。差し戻しの後の `re_review = delta` のレビューは、どちらでも 1 体。文書だけの PR の `light_review = docs` のレビューも、どちらでも 1 体。`task check` ごとに Goldfish 5 体(批評の 3 体は同時に) |
@@ -1214,9 +1214,10 @@ GitHub と話す呼び出しは `run(..., timeout=)` で時間を区切ります
     印のない Issue のコメントになり、次の実行のプロンプトに入る。`task comment` はほかを何も変えない。`task send-back` は
     In review、wait for merge、Blocked のカードだけを Ready に戻し、同じ PR を更新する(新しい PR を作らない)。キューにある PR は
     先にキューから出す。ほかの列と空の文は、何も書かずに断る
-27. Kiro の拡張が動かす `task` は、`list [--max-age 0]`、`show <id> --json`、`merge <id>`、`send-back <id> -`、`comment <id> -`
-    だけ(`<id>` は数字だけ)。コメントの文はいつも標準入力で、引数にもシェルにも入らない。承認と差し戻しは人が確かめたときだけ
-    動き、使えない列では動かない。チェックは最新のレポートの分だけが残る
+27. Kiro の拡張が動かす `task` は、`list [--max-age 0]`、`show <id> --json`、`merge <id>`、`send-back <id> -`、`comment <id> -`、
+    `start <id>`、`done <id>` だけ(`<id>` は数字だけ)。コメントの文はいつも標準入力で、引数にもシェルにも入らない。メモ以外は
+    人が確かめたときだけ動き(「やめる」なら `task` は 1 回も動かない)、使えない列では動かない。同じカードの操作は 1 つずつ。
+    `task start` が始めなかったとき(待ち先がある、枠がない)は、始まったと出さない。チェックは最新のレポートの分だけが残る
 28. `task update` は、ボードの拡張が入っていて版が古い IDE にだけ、そのリリースの VSIX を入れる。拡張のない IDE には
     何もしない。VSIX が取れない、入れられないときも更新は成功し、手で入れる案内を出す。VSIX の版は `bin/task` の
     `VERSION` と同じ(`npm run package`)
