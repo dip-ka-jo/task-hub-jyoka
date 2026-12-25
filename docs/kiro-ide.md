@@ -616,7 +616,15 @@ Kiro でタブを開く動きは、ログインした Kiro で人が確かめて
 会社の Mac では、入れる前に、本人が確かめること(Kiro の版、構成プロファイルの `AllowedExtensions` /
 `ExtensionGalleryServiceUrl`、社内規程)を済ませてください。
 
-初めの 1 回だけ、手で入れます。Node も作り直しも要りません。
+Mac のかんたんセットアップ(`kiro/install.sh`。チャットで「セットアップして」)は、拡張のない Kiro にも、そのリリースの
+`.vsix` を入れます(VS Code には入れません)。入れたことは `~/.local/state/task-hub/install-manifest.json` の
+`installed.kiro-extension` に残り、アンインストール(`kiro/uninstall.sh`)は記録のあるときだけ外します。自分で外した拡張は、
+次のセットアップや更新で入れ直しません(記録があるのに拡張がないときは、外したと見なします)。入らなくてもセットアップは
+止まらず、理由と手で入れる方法が 1 行出ます。診断(`kiro/doctor.sh`)は、拡張の有無と版を出します。
+また、新しく作る `config.ini` には `[merge] queue = on` が入ります(承認ボタンは `task merge` を動かすので、要ります)。
+今ある `config.ini` は変えません。
+
+それ以外(`task update` を直接使う clone、Windows)は、初めの 1 回だけ手で入れます。Node も作り直しも要りません。
 
 1. [リリースの一覧](https://github.com/jyoka/task-hub/releases)で、いま使っている版(`task --version`)のリリースを開き、
    下の Assets から `task-hub-board-<版>.vsix` をダウンロードします。ターミナルなら
@@ -642,7 +650,7 @@ kiro_extension: 0.16.0 -> 0.17.0 in /Applications/Kiro.app/Contents/Resources/ap
 ```
 
 - IDE の CLI は、PATH の `kiro` と `code`、Mac のアプリの中(`/Applications/Kiro.app` など)、Windows の
-  `%LOCALAPPDATA%\Programs` から探します。見つからない IDE と、拡張を入れていない IDE には何もしません
+  `%LOCALAPPDATA%\Programs` から探します。見つからない IDE と、拡張を入れていない IDE には何もしません(かんたんセットアップが拡張のない Kiro に入れるのは、上の「入れる」のとおりです)
 - `.vsix` が取れない(リリースに付く前、ネットワーク)か、入れられない(会社の方針で拡張が止められているなど)ときも、
   `task update` は成功します。`kiro_extension: could not ...; install ... by hand` の行が出るので、上の「入れる」の手順で
   入れます

@@ -7400,17 +7400,42 @@ def installed_extension(cli):
     return ""
 
 
-def kiro_extension(tag):
+def is_kiro_cli(cli):
+    """Whether this IDE CLI is Kiro's (`kiro`, or any CLI inside Kiro.app), not VS Code's."""
+    return Path(cli).stem.lower() == "kiro" or "/kiro.app/" in str(cli).replace("\\", "/").lower()
+
+
+def recorded_extension():
+    """The extension the installer put in Kiro ("<id>@<tag>" in install-manifest.json), or "" when it never did."""
+    try:
+        return str((json.loads(INSTALL_MANIFEST.read_text()).get("installed") or {}).get("kiro-extension") or "")
+    except (OSError, ValueError, AttributeError):
+        return ""
+
+
+def kiro_extension_run(tag, missing=False):
     """Install the board extension of release tag (its .vsix on the GitHub release, built by the release workflow)
-    in each IDE that has an older one. Lines for the person; never fails `task update` (the board view only waits for
-    the next one). An IDE without the extension is left alone: nothing is installed that was not."""
+    in each IDE that has an older one. Returns (lines for the person, the record for the installer's manifest or "").
+    Never fails `task update` (the board view only waits for the next one). With missing (the installers' call), Kiro
+    without the extension gets it too, unless the manifest says the installer put it there once: then the person
+    removed it, and it stays removed. VS Code never gets one that was not there."""
     version = tag.removeprefix("v")
-    olds = [(cli, v) for cli in ide_clis() if (v := installed_extension(cli))
-            and (version_key(v) or (0, 0, 0)) < version_key(version)]
-    if not olds:
-        return []
     asset = f"task-hub-board-{version}.vsix"
     by_hand = f"install {asset} from {releases_url(tag)} by hand (docs/kiro-ide.md)"
+    clis = ide_clis()
+    if missing and not any(is_kiro_cli(c) for c in clis):
+        return [f"kiro_extension: Kiro was not found, so the board extension was not installed; after installing Kiro, "
+                f"{by_hand}"], ""
+    recorded = recorded_extension() if missing else ""
+    todo = []  # (cli, old version; "" for none)
+    for cli in clis:
+        v = installed_extension(cli)
+        if v and (version_key(v) or (0, 0, 0)) < version_key(version):
+            todo.append((cli, v))
+        elif not v and missing and is_kiro_cli(cli) and not recorded:
+            todo.append((cli, ""))
+    if not todo:
+        return [], ""
     import tempfile
     folder = Path(tempfile.mkdtemp(prefix="task-hub-vsix-"))
     try:
@@ -7422,24 +7447,35 @@ def kiro_extension(tag):
             why = f"{type(e).__name__}: {e}"
         vsix = folder / asset
         if why or not vsix.is_file():
-            return [f"kiro_extension: could not download {asset} ({why or 'not on the release'}); {by_hand}"]
-        lines = []
-        for cli, old in olds:
+            return [f"kiro_extension: could not download {asset} ({why or 'not on the release'}); {by_hand}"], ""
+        lines, record = [], ""
+        for cli, old in todo:
             code, said = ide_cli(cli, "--install-extension", str(vsix), "--force")
             if code == 0:
-                lines.append(f"kiro_extension: {old} -> {version} in {cli}; reload the window to use it "
-                             "(Developer: Reload Window)")
+                what = f"{old} -> {version}" if old else f"{version} installed"
+                lines.append(f"kiro_extension: {what} in {cli}; reload the window to use it (Developer: Reload Window)")
+                if is_kiro_cli(cli) and (not old or recorded):
+                    record = f"{EXTENSION_ID}@{tag}"
             else:
                 lines.append(f"kiro_extension: could not install it in {cli} ({(said.splitlines() or ['no output'])[-1]}); "
                              f"{by_hand}")
-        return lines
+        return lines, record
     finally:
         shutil.rmtree(folder, ignore_errors=True)
 
 
-def cmd_kiro_extension(_):
-    """`task _kiro-extension`: the installers' step (kiro/install.sh, windows/install.ps1), with this clone's release."""
-    lines = kiro_extension(f"v{VERSION}")
+def kiro_extension(tag):
+    """kiro_extension_run's lines, for `task update`: only an extension that is already there is made newer."""
+    return kiro_extension_run(tag)[0]
+
+
+def cmd_kiro_extension(a):
+    """`task _kiro-extension`: the installers' step (kiro/install.sh, windows/install.ps1), with this clone's release.
+    --install-missing (the easy setup): Kiro without the extension gets it too, and the record line is for the
+    installer's manifest."""
+    lines, record = kiro_extension_run(f"v{VERSION}", missing=a["install_missing"])
+    if record:
+        lines.append(f"kiro_extension_record: {record}")
     if lines:  # nothing at all otherwise: the installer shows only what was done
         out(*lines)
 
@@ -8935,9 +8971,11 @@ COMMANDS = {
                    "task _kiro-copy kiro-hook|kiro-workflow [--to FILE]  # internal, for windows/install.ps1 and "
                    "doctor.ps1: writes Kiro's hook or workflow as Kiro on this OS runs it, or without --to prints the "
                    "SHA-256 of that"),
-    "_kiro-extension": (cmd_kiro_extension, [], {},
-                        "task _kiro-extension  # internal, for kiro/install.sh and windows/install.ps1: installs this "
-                        "release's board extension in the IDEs that have an older one"),
+    "_kiro-extension": (cmd_kiro_extension, [], {"install-missing": False},
+                        "task _kiro-extension [--install-missing]  # internal, for kiro/install.sh and "
+                        "windows/install.ps1: installs this release's board extension in the IDEs that have an older "
+                        "one (with --install-missing, in Kiro without it too, unless the installer's record says the "
+                        "person removed it)"),
     "_home": (cmd_home, [], {}, "task  # sync with the board, start Ready tasks, show what needs you"),
 }
 

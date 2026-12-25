@@ -243,7 +243,7 @@ flowchart LR
 | `task events`、`task stats` | `events_named`、`cmd_stats`、`flaky_lines` | なし | なし |
 | `task digest` | `digest_report`(`digest_groups`、`digest_item`、`run_totals`)、`board_url` | なし(ボードの URL は board-meta から) | なし |
 | `task update` | `cmd_update`、`restart_watch`、`copy_kiro`、`kiro_extension`。かんたんセットアップで入れた clone は `update_by_installer`(新しい版のインストーラを動かし、拡張もそのインストーラが入れる。最新の版なら `kiro_extension` だけ) | なし(origin のタグを読む)。拡張が古い IDE があるときだけ `gh release download` | LIB を新しい版に、Kiro のフックとワークフローのコピー、IDE のボードの拡張 |
-| `task _kiro-extension` | `cmd_kiro_extension`、`kiro_extension`(内部用。`kiro/install.sh` と `windows/install.ps1` の 9 の段階が呼ぶ) | 同上 | IDE のボードの拡張(この clone の版) |
+| `task _kiro-extension [--install-missing]` | `cmd_kiro_extension`、`kiro_extension_run`、`kiro_extension`(内部用。`--install-missing` は `kiro/install.sh` だけ。`kiro/install.sh` と `windows/install.ps1` の 9 の段階が呼ぶ) | 同上 | IDE のボードの拡張(この clone の版) |
 | `task feedback` | `cmd_feedback`、`open_in_browser` | なし(ブラウザで Issue の画面を開くだけ) | なし |
 | `task _run <id>` | `cmd_run` | 3.3 の図 | runs、logs、metrics、events |
 | `task _fix <id> <base>` | `cmd_fix`、`fix_conflicts`、`build_fix_prompt`(`launch_fix` が起動) | `issue`(Goal)、git push、Issue にコメント、Blocked のときだけ Status | runs、logs、events |
@@ -1009,7 +1009,7 @@ GitHub に置く task-hub の印: Issue のコメントの先頭の `<!-- task-h
 | `task list`(Kiro の拡張) | 子プロセス(`src/task.ts` の `execTask`)。Mac は `~/.local/bin/task`、Windows は `~\.local\bin\task.cmd` を `cmd.exe` で(Node は .cmd をシェルなしで動かせない。引数は `list` と `--max-age 0` だけ) | `task list` と同じ | 1 分ごと、更新ボタン |
 | `task show <id> --json`(Kiro の拡張の判断の画面) | 同じ子プロセス。60 秒で止める | `task show` と同じ(`issue()` の `gh issue view` 1 回とボードの読み) | 人が判断の画面を開いたとき、「読み直す」、操作が済んだあと |
 | `task merge <id>`、`task send-back <id> -`、`task comment <id> -`、`task start <id>`、`task done <id>`(Kiro の拡張の判断の画面とボードの行) | 同じ子プロセス。文は標準入力。5 分で止める | それぞれのコマンドと同じ。済んだらボードの読み直し(`task list --max-age 0`)と `task show --json` を 1 回ずつ | 人がボタンを押して確かめたときだけ |
-| ボードの拡張の更新(`kiro_extension`): IDE の CLI の `--list-extensions --show-versions`、古ければ `gh release download <tag> -p task-hub-board-<版>.vsix` と `--install-extension <vsix> --force` | 子プロセス(`ide_clis` が PATH の `kiro`、`code` と、Mac のアプリの中、Windows の `%LOCALAPPDATA%\Programs` から IDE ごとに 1 つ)。1 回 120 秒で止める | GitHub はリリースのファイルの読み 1 回(gh。拡張が古い IDE があるときだけ)。API の点数は使わない | `task update`、インストーラの 9 の段階 |
+| ボードの拡張の更新と、かんたんセットアップでの追加(`kiro_extension_run`): IDE の CLI の `--list-extensions --show-versions`、古ければ(`--install-missing` では、記録がなく拡張のない Kiro も) `gh release download <tag> -p task-hub-board-<版>.vsix` と `--install-extension <vsix> --force` | 子プロセス(`ide_clis` が PATH の `kiro`、`code` と、Mac のアプリの中、Windows の `%LOCALAPPDATA%\Programs` から IDE ごとに 1 つ)。1 回 120 秒で止める | GitHub はリリースのファイルの読み 1 回(gh。拡張が古い IDE があるときだけ)。API の点数は使わない | `task update`、インストーラの 9 の段階 |
 | `git merge-base`、`diff`、`ls-files`、`cat-file` など(読むだけ) | git(Kiro の拡張。`src/inspect.ts` の `READ_ONLY` だけ、index の写しで) | - | 人が変更のタブを開いたとき |
 | エージェントの CLI(`[agents]` のコマンド) | 子プロセス(自分のプロセスグループ。stdout と stderr を 1 行ずつ読む) | エージェント側の課金 | 実行ごと(agent、retry、reviewer、replanner)。`[runner] review_mode = goldfish` ではレビューごとに視点の数(既定 2 体、順に)。差し戻しの後の `re_review = delta` のレビューは、どちらでも 1 体。文書だけの PR の `light_review = docs` のレビューも、どちらでも 1 体。`task check` ごとに Goldfish 5 体(批評の 3 体は同時に) |
 | `task check` の書き込み: `gh issue comment`、`gh project item-edit`(Readiness 欄。blocked は `--clear`)、欄がなければ `gh project field-create` を 1 回 | gh(GraphQL) | 判定ごとに 2〜3 | `task check` だけ(`--no-write` は 0) |
@@ -1235,7 +1235,10 @@ GitHub と話す呼び出しは `run(..., timeout=)` で時間を区切ります
     人が確かめたときだけ動き(「やめる」なら `task` は 1 回も動かない)、使えない列では動かない。同じカードの操作は 1 つずつ。
     `task start` が始めなかったとき(待ち先がある、枠がない)は、始まったと出さない。チェックは最新のレポートの分だけが残る
 28. `task update` は、ボードの拡張が入っていて版が古い IDE にだけ、そのリリースの VSIX を入れる。拡張のない IDE には
-    何もしない。VSIX が取れない、入れられないときも更新は成功し、手で入れる案内を出す。VSIX の版は `bin/task` の
+    何もしない。拡張のない Kiro に入れるのは、かんたんセットアップ(`task _kiro-extension --install-missing`)だけで、
+    VS Code には入れない。入れたら `install-manifest.json` の `installed.kiro-extension`(`<拡張の ID>@<タグ>`)に残し、
+    記録があるのに拡張がない Kiro は、利用者が外したと見なして入れ直さない。アンインストールは記録があるときだけ外す。
+    `config.ini` の `[merge] queue = on` は、ファイルを新しく作るときだけ書く。VSIX が取れない、入れられないときも更新は成功し、手で入れる案内を出す。VSIX の版は `bin/task` の
     `VERSION` と同じ(`npm run package`)
 29. macOS で、リポジトリが NFD の名前で追跡しているファイルは、PR に NFC の名前でもう一度入らない。エージェントが
     `precomposeunicode` を戻しても、そのファイルを NFC の名前で作り直しても同じ(作り直した中身は追跡している名前の変更になる)。

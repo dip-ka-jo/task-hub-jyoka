@@ -42,7 +42,7 @@ STAGES="prereq python gh kiro_cli gh_login kiro_login task_hub board config kiro
 # What the manifest records: "python" (the one ~/.local/bin/task uses) and, under "installed", what this script
 # put there (only that: an existing gh or Python is used, not recorded). Shell variable M_<key>, "_" for "-".
 MANIFEST_KEYS="uv uv_python gh git_credential kiro_cli kiro_cli_chat kiro_cli_term kiro_cli_app task_hub task zprofile
-  config kiro_skill_task kiro_skill_chief kiro_steering kiro_hook kiro_workflow kiro_settings launchd slack_triage
+  config kiro_skill_task kiro_skill_chief kiro_steering kiro_hook kiro_workflow kiro_settings kiro_extension launchd slack_triage
   slack_triage_launchd"
 COPY_KEYS="kiro_hook kiro_workflow"  # fingerprints of copies this installer owns, before updating or removing them
 
@@ -739,7 +739,16 @@ stage_kiro() {
   [ "$kind" = manual ] && detail="${detail}。${kept_note}"
   # The board extension (docs/kiro-ide.md, section 10): this release's, from its GitHub release, in the IDEs that
   # have an older one. Never stops the installer; what it did or why it could not is told here.
-  ext=$("$PY" "$LIB_DIR/bin/task" _kiro-extension 2>&1 | sed -n 's/^kiro_extension: //p' | paste -sd ';' -)
+  # --install-missing: this is the easy setup, so Kiro without the extension gets it too (not VS Code), unless the
+  # manifest says it was put there once and the person took it out. The record is "<id>@<tag>".
+  : > "$work/ext"
+  "$PY" "$LIB_DIR/bin/task" _kiro-extension --install-missing > "$work/ext" 2>&1
+  ext=$(sed -n 's/^kiro_extension: //p' "$work/ext" | paste -sd ';' -)
+  rec=$(sed -n 's/^kiro_extension_record: //p' "$work/ext" | tail -n 1)
+  if [ -n "$rec" ] && [ "$rec" != "$M_kiro_extension" ]; then
+    M_kiro_extension=$rec
+    write_manifest
+  fi
   [ -n "$ext" ] && detail="${detail}。ボードの拡張: ${ext}"
   if [ -n "$did" ]; then ok 入れました "$detail"; else ok 済み "$detail"; fi
 }
@@ -1046,6 +1055,9 @@ if [ -n "$changed" ]; then
   say "ここまで終わりました。"
 else
   say "すべて済みです。変えたものはありません。"
+fi
+if [ -z "$with_launchd" ] && [ ! -e "$PLIST" ]; then  # only a suggestion: nothing is put there until the person says yes
+  say "おすすめ: Mac にログインしている間、task watch を動かし続けておくと、Ready に移したカードが自動で始まり、承認した PR も順にマージされます。入れないと、カードを始めるのも承認した PR をマージするのも、task を手で動かすまで進みません。入れてよければ、sh kiro/install.sh --start-launchd を実行してください。"
 fi
 if [ -n "$todo" ]; then
   say "次にすること: $todo"

@@ -217,6 +217,18 @@ def handle(db):
         if "items(" in q:  # bin/task: the cards (none)
             return json.dumps({"data": {"node": {"items": {"pageInfo": {"hasNextPage": False, "endCursor": None},
                                                            "nodes": []}}}})
+    if a[:2] == ["release", "download"]:  # db["release_assets"][tag][name]: a release's files; db["downloads"]: the asks
+        db.setdefault("downloads", []).append({"tag": a[2], "pattern": opt("-p")})
+        if db.get("release_fail"):
+            raise Fail(db["release_fail"])
+        files = db.get("release_assets", {}).get(a[2])
+        if files is None:
+            raise Fail("release not found")
+        if opt("-p") not in files:
+            raise Fail("no assets match the file pattern")
+        with open(os.path.join(opt("-D"), opt("-p")), "w") as f:
+            f.write(files[opt("-p")])
+        return ""
     raise Fail(f"fake gh: unknown command {a}")
 
 with lock():
@@ -231,6 +243,34 @@ with lock():
     save(db)
 print(out)
 '''.replace("@PYTHON@", sys.executable).replace("@WORKFLOWS@", repr(NEW_WORKFLOWS))
+
+
+FAKE_KIRO_IDE = r'''#!/usr/bin/env python3
+# Kiro's IDE CLI, for the board extension: its state is in <this file>.json ({"installed": "0.6.0" or null}, or
+# {"refuse": "why"} to fail an install); every call is noted there under "calls".
+import json, os, re, sys
+state = sys.argv[0] + ".json"
+s = json.load(open(state)) if os.path.exists(state) else {}
+a = sys.argv[1:]
+s.setdefault("calls", []).append(a)
+code = 0
+if a[:1] == ["--list-extensions"]:
+    print("ms-python.python@2026.1.0")
+    if s.get("installed"):
+        print(f"jyoka.task-hub-board@{s['installed']}")
+elif a[:1] == ["--install-extension"]:
+    if s.get("refuse"):
+        print(s["refuse"], file=sys.stderr)
+        code = 1
+    else:
+        s["installed"] = re.search(r"task-hub-board-(.+)\.vsix$", a[1])[1]
+        s["vsix"] = open(a[1]).read()
+elif a[:1] == ["--uninstall-extension"]:
+    s["installed"] = None
+json.dump(s, open(state, "w"))
+sys.exit(code)
+'''
+
 
 
 def fake_gh(version):
@@ -991,7 +1031,8 @@ class InstallTest(unittest.TestCase):
         self.assertIn("BOARD_LAYOUT", [v["layout"] for v in p["views"]])
         self.assertEqual(self.config(), "; task-hub の設定。kiro/install.sh が作りました(書き方は docs/setup.md)\n"
                                         "[board]\nproject = alice/1\nissues = alice/tasks\n\n[runner]\nagent = kiro\n\n"
-                                        "[check]\nkiro = kiro-cli whoami\n\n[ide]\nopen = kiro {path}\n")
+                                        "[check]\nkiro = kiro-cli whoami\n\n[ide]\nopen = kiro {path}\n\n"
+                                        "[merge]\nqueue = on\n")  # the approve button needs the queue
         self.assertIn('helper = !', (self.home / ".gitconfig").read_text())
         self.assertFalse(self.opened.exists(), "nothing to do by hand")
 
@@ -1446,7 +1487,128 @@ class InstallTest(unittest.TestCase):
                                r"task-hub-board-[\d.]+\.vsix from https://github\.com/\S+/releases/tag/v[\d.]+ by hand")
         self.env["TASK_TEST_IDE_CLIS"] = ""
         line = next(line for line in self.install() if line.startswith("9. "))
-        self.assertNotIn("ボードの拡張", line)  # no IDE with the extension: not a word
+        self.assertIn("Kiro was not found, so the board extension was not installed", line)  # no Kiro CLI: said
+
+    def kiro_ide(self, installed=None):
+        """A fake Kiro IDE CLI (state in kiro.json), found through TASK_TEST_IDE_CLIS."""
+        ide = self.root / "ide/bin/kiro"
+        ide.parent.mkdir(parents=True, exist_ok=True)
+        ide.write_text(FAKE_KIRO_IDE)
+        ide.chmod(0o755)
+        (ide.parent / "kiro.json").write_text(json.dumps({"installed": installed}))
+        self.env["TASK_TEST_IDE_CLIS"] = str(ide)
+        return ide
+
+    def ide_state(self):
+        return json.loads((self.root / "ide/bin/kiro.json").read_text())
+
+    def with_real_task(self):
+        self.use_python3()
+        shutil.rmtree(self.root / "src")  # the real bin/task: stage 9 runs its `task _kiro-extension`
+        shutil.rmtree(self.root / "origin.git")
+        self.make_origin(task=TASK.read_text(), task_hub=TASK_HUB.read_text())
+        version = subprocess.run(["python3", str(TASK), "--version"], capture_output=True, text=True).stdout.strip()
+        return version
+
+    def put_vsix(self, version):
+        self.change_github(lambda db: db.update(release_assets={f"v{version}": {
+            f"task-hub-board-{version}.vsix": "the extension"}}))
+
+    def stage9(self, lines):
+        return next(line for line in lines if line.startswith("9. "))
+
+    def test_the_easy_setup_puts_the_board_extension_in_kiro_that_has_none_and_not_back_after_removal(self):
+        version = self.with_real_task()
+        self.put_vsix(version)
+        self.kiro_ide()
+        line = self.stage9(self.install())
+        self.assertIn(f"ボードの拡張: {version} installed in {self.root / 'ide/bin/kiro'}; reload the window", line)
+        self.assertEqual(self.ide_state()["installed"], version)
+        self.assertEqual(self.ide_state()["vsix"], "the extension")
+        self.assertEqual(self.manifest()["installed"]["kiro-extension"], f"jyoka.task-hub-board@v{version}")
+        self.assertEqual(len(self.github()["downloads"]), 1)
+        self.assertNotIn("ボードの拡張", self.stage9(self.install()))  # the same version: not again
+        self.assertEqual(len(self.github()["downloads"]), 1)
+        state = self.ide_state()  # the person takes it out: it stays out
+        state["installed"] = None
+        (self.root / "ide/bin/kiro.json").write_text(json.dumps(state))
+        self.assertNotIn("ボードの拡張", self.stage9(self.install()))
+        self.assertIsNone(self.ide_state()["installed"])
+        self.assertEqual(len(self.github()["downloads"]), 1)
+        self.assertIn("jyoka.task-hub-board@", json.dumps(self.manifest()))  # still the record: removed by the person
+
+    def test_the_extension_failing_never_stops_the_setup_and_says_why(self):
+        version = self.with_real_task()
+        self.kiro_ide()
+        hand = f"install task-hub-board-{version}.vsix from https://github.com/"
+        line = self.stage9(self.install())  # no vsix on the release
+        self.assertIn(f"could not download task-hub-board-{version}.vsix (release not found); {hand}", line)
+        self.assertNotIn("kiro-extension", self.manifest()["installed"])
+        self.put_vsix(version)
+        self.change_github(lambda db: db.update(release_fail="gh: HTTP 502"))
+        self.assertIn("could not download", self.stage9(self.install()))
+        self.assertIn("HTTP 502", self.stage9(self.install()))
+        self.change_github(lambda db: db.update(release_fail=None))
+        state = self.ide_state()
+        state["refuse"] = "Extension is disabled by policy"
+        (self.root / "ide/bin/kiro.json").write_text(json.dumps(state))
+        line = self.stage9(self.install())
+        self.assertIn("could not install it in", line)
+        self.assertIn("Extension is disabled by policy", line)
+        self.assertNotIn("kiro-extension", self.manifest()["installed"])  # not installed: no record
+        self.env["TASK_TEST_IDE_CLIS"] = str(self.root / "no-such-kiro")  # no Kiro CLI at all
+        line = self.stage9(self.install())
+        self.assertIn("Kiro was not found, so the board extension was not installed", line)
+
+    def test_the_extension_is_only_ever_put_in_kiro_and_an_older_one_is_made_newer(self):
+        version = self.with_real_task()
+        self.put_vsix(version)
+        ide = self.kiro_ide()
+        code = self.root / "vscode/bin/code"  # VS Code without the extension: left alone
+        code.parent.mkdir(parents=True)
+        code.write_text(FAKE_KIRO_IDE)
+        code.chmod(0o755)
+        (code.parent / "code.json").write_text("{}")
+        self.env["TASK_TEST_IDE_CLIS"] = f"{ide}{os.pathsep}{code}"
+        self.install()
+        self.assertNotIn("installed", json.loads((code.parent / "code.json").read_text()))
+        # an extension that was there before the installer: made newer, but not recorded, so not removed at uninstall
+        mf = self.home / ".local/state/task-hub/install-manifest.json"
+        data = json.loads(mf.read_text())
+        del data["installed"]["kiro-extension"]  # the first run's record: as if the person had put it there
+        mf.write_text(json.dumps(data))
+        self.kiro_ide(installed="0.0.1")
+        self.install()
+        self.assertEqual(self.ide_state()["installed"], version)
+        self.assertNotIn("kiro-extension", self.manifest()["installed"])
+        self.uninstall(yes=True)
+        self.assertNotIn("--uninstall-extension", json.dumps(self.ide_state()["calls"]))
+
+    def test_uninstall_removes_the_extension_only_with_a_record_and_the_diagnosis_tells_of_it(self):
+        version = self.with_real_task()
+        self.put_vsix(version)
+        self.kiro_ide()
+        self.install()
+        self.assertIn(f"ボードの拡張: 入っています({version})", "\n".join(self.doctor(0)))
+        self.assertIn("Kiro のボードの拡張", "\n".join(self.uninstall()))  # the list only
+        self.assertEqual(self.ide_state()["installed"], version)
+        self.uninstall(yes=True)
+        self.assertIsNone(self.ide_state()["installed"])
+        self.assertIn(["--uninstall-extension", "jyoka.task-hub-board"], self.ide_state()["calls"])
+
+    def test_doctor_says_when_the_extension_is_not_in_kiro(self):
+        self.use_python3()
+        self.install()
+        self.kiro_ide()
+        self.assertIn("ボードの拡張: 入っていません", "\n".join(self.doctor(0)))
+
+    def test_the_end_suggests_the_watch_in_plain_words_and_installs_nothing_for_it(self):
+        self.use_python3()
+        lines = self.install()
+        text = "\n".join(lines)
+        self.assertIn("おすすめ: Mac にログインしている間、task watch を動かし続けておくと", text)
+        self.assertIn("入れないと、カードを始めるのも承認した PR をマージするのも、task を手で動かすまで進みません", text)
+        self.assertFalse((self.home / PLIST).exists())
 
     def test_keeps_a_link_to_another_checkout(self):
         self.use_python3()
