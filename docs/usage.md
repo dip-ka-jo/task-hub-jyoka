@@ -248,10 +248,10 @@ In review で終わったタブは自動で閉じ、Blocked のタブは中身�
 ### 止まったとき
 
 ```
-worker      「Stripe のテスト用キーが要る」と書いて止まる                          Blocked
+worker      「Stripe のテスト用キーが要る」と書いて止まる(選べる問いなら、選択肢とおすすめも書く)  Blocked
 replanner   answered(リポジトリにある答えを根拠付きで)/ human(あなたへの質問を 1 行に)/ goal-conflict
 あなた      Goal に答えを書き足すか Issue や PR にコメントして Ready に戻す → 同じブランチと PR で続きから(コメントも渡る)
-            (コメントと Ready に戻すのは `task send-back <番号> "答え"` の 1 回でもできる)
+            (コメントと Ready に戻すのは `task send-back <番号> "答え"` の 1 回でもできる。選択肢があれば `--choice <番号>`)
 ```
 
 ### スキルの呼び方、自動で始める、通知
@@ -293,6 +293,8 @@ task comment 7 "メモ: 文言はあとで決める"      # Issue にコメン�
 task send-back 7 "見出しを大文字にしてください"  # コメントしてから、カードをもう一度動かす
 task send-back 7 --file review.md              # 何行もある文はファイルから
 pbpaste | task send-back 7 -                   # 標準入力から(- のとき)
+task send-back 7 --choice 2                    # Blocked の質問の選択肢 2 で答える
+task send-back 7 --choice 2 "ただし新規だけ"     # 補足の文を足す
 ```
 
 - どちらも、あなたの `gh` のアカウントで Issue にコメントします。task-hub の印(`<!-- task-hub`)は付けないので、
@@ -306,6 +308,12 @@ pbpaste | task send-back 7 -                   # 標準入力から(- のとき)
 - 文が空のとき、文と `--file` を両方渡したときはエラーで、何も書きません。`--` で始まる文は引数では渡せないので、
   `--file` か `-` を使います
 - 出力はほかのコマンドと同じ `名前: 値` の形です(`send-back:` の下に `id`、`from`、`status`、`left_queue` など)
+- `--choice <番号>` は、エージェントが `## Blocked` に番号付きの選択肢(2 つか 3 つ。おすすめは `Recommended: <番号>`)を
+  書いたときの答え方です。選択肢は Issue と PR のレポート、通知の本文、`task events --digest`(`choices:`)に出ます。
+  `Answer: 2. <選択肢の文>` と `Question: <質問>`(と補足)が、印のないあなたのコメントとして 1 つ残り、次の実行に渡って、
+  同じブランチと PR で続きます。Goal は書き換えません。選択肢がない、番号が範囲の外、いちばん新しい質問でない(そのあと別の
+  列に動いた、別の理由で Blocked になった)、カードが Blocked でないときは、何も書かずに断ります。そのときは、今までどおり
+  文で答えます。選択肢の形が崩れていたら、選択肢なしの Blocked として文が Issue に残ります
 
 GitHub に書いたコメントだけでは、カードは動きません(メモと指示を区別できないため)。動かしたいときは
 `task send-back` か、カードを Ready に戻します。

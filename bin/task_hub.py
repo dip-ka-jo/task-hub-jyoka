@@ -603,25 +603,77 @@ def finding_key(finding):
     return " ".join(re.sub(r"[*`_]", "", re.sub(AGAIN, "", finding_text(finding), count=1)).lower().split())
 
 
+CHOICES_MAX, CHOICE_TEXT, CHOICE_QUESTION = 3, 100, 240  # a phone's buttons are 3 at most (design memo)
+RECOMMENDED = " (recommended)"
+
+
+def choices_of(text):
+    """(question, [option, ...], recommended number or 0) from a report's `## Blocked` text: a one-line question, then
+    2 or 3 options numbered from 1 (a more indented line goes on with the option above), then maybe a
+    `Recommended: <number>` line. Anything else, in doubt too, is ("", [], 0): the Blocked is then a plain one and the
+    human answers in words. Never raises."""
+    lines = [l.rstrip() for l in (text or "").splitlines() if l.strip()]
+    if len(lines) < 3 or re.match(r"\s*(\d+[.)]|[-*+])\s|Recommended:", lines[0]) or lines[0][:1].isspace() \
+            or len(lines[0].strip()) > CHOICE_QUESTION:
+        return "", [], 0
+    options, recommended = [], 0
+    for line in lines[1:]:
+        m = re.fullmatch(r"(\d+)\.[ \t]+(\S.*)", line)
+        r = re.match(r"Recommended:[ \t]*(\d+)\b", line)
+        if m and not recommended:
+            if int(m[1]) != len(options) + 1:
+                return "", [], 0
+            options.append(m[2].strip())
+        elif line[:1].isspace() and options and not recommended:
+            options[-1] += " " + line.strip()
+        elif r and options and not recommended:
+            recommended = int(r[1])
+        else:
+            return "", [], 0
+    if not 2 <= len(options) <= CHOICES_MAX or any(len(o) > CHOICE_TEXT for o in options):
+        return "", [], 0
+    return lines[0].strip(), options, recommended if 1 <= recommended <= len(options) else 0
+
+
+def choice_lines(text):
+    """The option lines of a Blocked text as the digest keeps them ("1. Block it (recommended)"), or []."""
+    _, options, rec = choices_of(text)
+    return [f"{n}. {o}{RECOMMENDED * (n == rec)}" for n, o in enumerate(options, 1)]
+
+
 class AgentReport:
     """Agent report parsing and rendering."""
     def __init__(self, markdown="", *, blocked=None, report=None, review=None, auto_review=None):
         self.markdown = markdown or ""
+        self.blocked_text = ""  # the agent's whole `## Blocked`, for the Issue and the PR; `blocked` is its first line
         if blocked is None and report is None and review is None:
-            self.blocked = (section(self.markdown, "Blocked").splitlines() or [""])[0]
+            self.blocked_text = section(self.markdown, "Blocked")
+            self._blocked = (self.blocked_text.splitlines() or [""])[0]
             self.report = section(self.markdown, "Report")
             self.review = section(self.markdown, "Please review")
             self.auto_review = auto_review or ""  # only task-hub's reviewer writes this, never the agent's report
         else:
-            self.blocked = blocked or ""
+            self._blocked = blocked or ""
             self.report = report or ""
             self.review = review or ""
             self.auto_review = auto_review or ""
 
+    @property
+    def blocked(self):
+        return self._blocked
+
+    @blocked.setter
+    def blocked(self, value):  # task-hub's own reason replaces the agent's text: nothing of it stays
+        self._blocked, self.blocked_text = value, ""
+
+    def blocked_shown(self):
+        """What the Issue and the PR say under `## Blocked`: the agent's whole text when it wrote one."""
+        return self.blocked_text if self.blocked_text.startswith(self._blocked) else self._blocked
+
     def issue_comment(self, pr="", resumed=""):
         """resumed: resumed_line's, for a run that was resumed."""
         parts = [REPORT_MARK]
-        parts += [f"## Blocked\n\n{self.blocked}"] * bool(self.blocked)
+        parts += [f"## Blocked\n\n{self.blocked_shown()}"] * bool(self.blocked)
         parts += [f"## Report\n\n{self.report}"] * bool(self.report)
         parts += [f"## Please review\n\n{self.review}"] * bool(self.review)
         parts += [self.auto_review] * bool(self.auto_review)
@@ -630,7 +682,7 @@ class AgentReport:
         return "\n\n".join(parts)
 
     def pr_body(self, t):
-        return "\n\n".join([f"## Blocked\n\n{self.blocked}"] * bool(self.blocked) +
+        return "\n\n".join([f"## Blocked\n\n{self.blocked_shown()}"] * bool(self.blocked) +
                            [f"## Report\n\n{self.report}", f"## Please review\n\n{self.review}"] +
                            ([self.auto_review] if self.auto_review else []) +
                            [f"Closes {board()['issues']}#{t['id']}"] +
@@ -638,7 +690,7 @@ class AgentReport:
                            [f"<sub>task-hub | agent: {t['agent']}</sub>"])
 
 
-DIGEST_KEYS = ["verdict", "findings", "reason", "report", "check", "review", "decision", "question", "answer", "goal_change", "pr"]
+DIGEST_KEYS = ["verdict", "findings", "reason", "choices", "report", "check", "review", "decision", "question", "answer", "goal_change", "pr"]
 DIGEST_ITEM, DIGEST_TEXT, DIGEST_REVIEW_ITEMS = 120, 240, 3  # the caps keep one digest under ~1000 chars
 
 
@@ -687,7 +739,9 @@ def digest(report="", replan=""):
         d["verdict"] = clip(read.get("verdict") or (re.findall(r"(?m)^Verdict: (.+)$", auto) or [""])[0], 40)
         if read.get("blocking") or read.get("minor"):  # a clean pass needs no line of its own
             d["findings"] = f"{read['blocking']} blocking, {read['minor']} minor ({read['mode']}, attempt {read['attempt']})"
-        d["reason"] = clip(section(report, "Blocked"), DIGEST_TEXT)
+        blocked = section(report, "Blocked")
+        d["reason"] = clip((blocked.splitlines() or [""])[0], DIGEST_TEXT)  # the first line, as the Issue used to show
+        d["choices"] = choice_lines(blocked)
         lines = [l for l in section(report, "Please review").splitlines() if l.strip()]
         items = [l.strip() for l in lines if re.match(r"([-*+]|\d+[.)])\s", l)] or [l.strip() for l in lines]
         d["review"] = [clip(re.sub(r"^([-*+]|\d+[.)])\s+", "", l), DIGEST_ITEM) for l in items[:DIGEST_REVIEW_ITEMS]]
@@ -4552,7 +4606,7 @@ def run_replan(t, report, say, usage=None):
     elif decision == "human":
         question = (section(text, "For the human").splitlines() or [""])[0] or blocked
         details = [note] * bool(note) + [f"### Question for you\n\n{question}",
-                                          "Answer in the Goal, then move the card to Ready."]
+                                          "Answer with `task send-back <id> \"text\"`, or in the Goal and then move the card to Ready."]
     elif decision == "goal-conflict":
         details = [f"### Proposed goal change\n\n{section(text, 'Proposed goal change')}",
                    "Edit the Goal if you agree, then move the card to Ready."]
@@ -5329,6 +5383,9 @@ def finish(t, report, code, say, auto_review="", blocked_override="", again=Fals
         parsed.blocked = blocked_override
     elif not parsed.blocked and not ahead and not t.get("research"):  # a research task's report is its result
         parsed.blocked = "agent wrote a report but changed no files"
+    if parsed.blocked_text.strip() != parsed.blocked and not choice_lines(parsed.blocked_text) \
+            and re.search(r"(?m)^\d+\.\s", parsed.blocked_text):
+        say("== the numbered options under `## Blocked` do not read as 2 or 3 choices: shown as text, no choice to answer")
     head = ""
     if ahead:
         if sandbox_mode() == "off":
@@ -6792,6 +6849,23 @@ def all_events():
             if isinstance(e, dict) and e.get("event"):
                 events.append(e)
     return events
+
+
+def asked(tid):
+    """The question the card waits on: its newest Status event when that is a Blocked with choices (the agent's
+    `## Blocked`, read by choices_of), else None. Any later Status, or another reason for Blocked, ends it."""
+    last = next((e for e in reversed(all_events()) if e.get("id") == tid and e["event"] in StatusLifecycle.all), None)
+    d = (last or {}).get("digest") or {}
+    if not last or last["event"] != BLOCKED or not isinstance(d.get("choices"), list) or len(d["choices"]) < 2:
+        return None
+    return {"time": last["time"], "question": d.get("reason") or last.get("reason") or "", "choices": d["choices"]}
+
+
+def answer_text(question, choice, extra=""):
+    """The comment that answers `question` with option `choice` (1-based, as asked() lists them) plus a note."""
+    picked = re.sub(r"^\d+\.\s+", "", question["choices"][choice - 1])
+    picked = picked[:-len(RECOMMENDED)] if picked.endswith(RECOMMENDED) else picked
+    return "\n\n".join([f"Answer: {choice}. {picked}", f"Question: {question['question']}"] + [extra] * bool(extra))
 
 
 def left_backlog():
@@ -8684,12 +8758,14 @@ def cmd_start(a):
         *([f"  waits_for: {t['waits_for']} (it starts by itself once they are done)"] if t["waits_for"] else []), *lines)
 
 
-def comment_text(a, name):
-    """The text of `task comment` and `task send-back`: the argument, `--file path`, or `-` (or `--file -`) for
+def comment_text(a, name, optional=False):
+    """The text of `task comment` and `task send-back` (optional: "" when none is given, for `--choice`): the argument, `--file path`, or `-` (or `--file -`) for
     stdin; UTF-8 (or UTF-16 with its BOM, as PowerShell 5.1 writes it). Empty is an error, before anything changes."""
     if a["file"] is not None and a.get("text") is not None:
         fail("give the text or --file, not both", f"usage: {COMMANDS[name][3]}", 2)
     src = a["file"] if a["file"] is not None else a.get("text")
+    if src is None and optional:
+        return ""
     if src is None:
         fail("the comment text is missing", f"usage: {COMMANDS[name][3]}", 2)
     if src == "-":
@@ -8734,8 +8810,23 @@ def cmd_comment(a):
 def cmd_send_back(a):
     """The comment, then the card runs again with it on the same branch and PR: from In review, wait for merge, or
     Blocked. A PR in the merge queue leaves it first."""
-    text = comment_text(a, "send-back")
+    choice = a.get("choice")
+    if choice is not None and not re.fullmatch(r"[1-9]\d{0,2}", choice):
+        fail(f"--choice needs the number of an option, got {choice!r}", f"usage: {COMMANDS['send-back'][3]}", 2)
+    text = comment_text(a, "send-back", optional=choice is not None)
     t = get(a["id"])
+    if choice is not None:  # before anything is written: only the latest question of a Blocked card is answered
+        if t["status"] != BLOCKED:
+            fail(f"task {t['id']} is {t['status']}, not Blocked: --choice answers a Blocked task's question",
+                 "send it back with a text instead, or `task show` it")
+        question = asked(t["id"])
+        if not question:
+            fail(f"task {t['id']} has no question with choices to answer",
+                 "answer in words: task send-back <id> \"text\"")
+        if int(choice) > len(question["choices"]):
+            fail(f"--choice {choice}: the question has {len(question['choices'])} options",
+                 "\n".join(question["choices"]))
+        text = answer_text(question, int(choice), text)
     if t["status"] not in StatusLifecycle.sendable_back:
         why = {BACKLOG: "it has not run yet: `task start` it", READY: "it is about to start already",
                IN_PROGRESS: "its run is still going: comment with `task comment`, then send it back once it ends",
@@ -8754,6 +8845,7 @@ def cmd_send_back(a):
     lines, board_ = sync(started_here=True)
     t = next((card for card in board_ if card["id"] == t["id"]), t)
     out("send-back:", f"  id: {t['id']}", f"  title: {q(t['title'])}", f"  from: {before}", f"  status: {t['status']}",
+        *([f"  answer: {choice}"] if choice is not None else []),
         *([f"  url: {url}"] if url else []), f"  left_queue: {'yes' if queued else 'no'}",
         *([f"  pr: {t['pr']}"] if t.get("pr") else []),
         *([f"  waits_for: {t['waits_for']} (it starts by itself once they are done)"] if t["waits_for"] else []), *lines)
@@ -8918,8 +9010,9 @@ COMMANDS = {
     "comment": (cmd_comment, ["id", "text?"], {"file": True},
                 'task comment <id> ("text" | --file path | -)  # a comment on the task\'s Issue, as you: the next run '
                 "reads it; nothing else changes"),
-    "send-back": (cmd_send_back, ["id", "text?"], {"file": True},
-                  'task send-back <id> ("text" | --file path | -)  # the same comment, then the card runs again with it '
+    "send-back": (cmd_send_back, ["id", "text?"], {"file": True, "choice": True},
+                  'task send-back <id> ("text" | --file path | - | --choice <number> ["note"])  # the same comment, '
+                  "then the card runs again with it "
                   f"(from In review, {WAIT_FOR_MERGE} or Blocked): same branch, same PR; a queued PR leaves the merge "
                   "queue first"),
     "done": (cmd_done, ["id"], {}, "task done <id>  # close or cancel by hand (a merged PR closes it automatically)"),

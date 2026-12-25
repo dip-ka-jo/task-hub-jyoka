@@ -174,9 +174,14 @@ Answer from `task list`, `task show <id> --digest` (or `--full` when they want t
 
 ## When the user answers a Blocked task
 
-If the user gives you the answer and asks you to pass it on, append it to the task's Goal under a
-`### Answer (<date>)` heading (`gh issue view` then `gh issue edit --body-file`, keeping everything
-that was there), then run `task start <id>`. Use the user's words; do not add facts of your own.
+If the Blocked has numbered options (`task show <id> --digest` lists them under `choices`, the recommended one
+marked), show them to the user as they are. When the user picks one and asks you to pass it on, run
+`task send-back <id> --choice <number>`, with their own words after it as a note if they added any
+(`--choice 2 "only for new users"`). It posts the answer as the user's comment and runs the card again on the same
+PR; nothing is written when the card has no such question or the number is not one of its options.
+
+If the user answers in their own words instead, run `task send-back <id> "<their words>"`. Use their words; do not
+add facts of your own. Do not edit the Goal for an answer: a changed Goal makes `task check` stale.
 
 ## When the user asks you to start, close, or merge
 

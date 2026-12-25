@@ -153,7 +153,8 @@ In review、Blocked、replan のイベントには、人が判断するための
 | キー | 入るとき | 中身 |
 |---|---|---|
 | `verdict` | 自動レビューがあるとき | 自動レビューの判定(`pass`、`needs changes`、`blocked`) |
-| `reason` | Blocked | 止まった理由の 1 行 |
+| `reason` | Blocked | 止まった理由の 1 行(`## Blocked` の 1 行目。選択肢のある質問ではその質問) |
+| `choices` | Blocked で、エージェントが選択肢を書いたとき | `1. ...`、`2. ...`(おすすめには `(recommended)`)。`task send-back <番号> --choice` で答える |
 | `report` | PR のない In review(research タスク) | Report の要点(`### Summary` の箇条書きを 1 行にしたもの。要点のない古いレポートは、最初の `###` 見出しより前) |
 | `check` | レポートに `### How to check it yourself` があるとき | その最初の手順(番号を取って 1 行にしたもの)。手順を書けない変更では、その理由の 1 行 |
 | `review` | レポートに Please review があるとき | 項目を最大 3 つ。多いときは `(+N more)` を足す |
@@ -162,7 +163,7 @@ In review、Blocked、replan のイベントには、人が判断するための
 | `pr` | PR があるとき | PR の URL |
 
 長さには上限があります。1 項目 120 文字、`reason`・`report`・`check`・`question`・`answer`・`goal_change` は 240 文字で切り、
-1 件の要点は 1000 文字に収まります。
+`choices` は 1 つ 100 文字までで、最大 3 つです。選択肢のない 1 件の要点は 1000 文字に収まります。
 
 `task events` に `--digest` を付けると(`--next`、`--follow`、引数なしのどれでも)、イベントの行の下に要点を
 `  review: ...` のように字下げして出します。行に出ている `reason`、`decision`、`pr` は繰り返しません。

@@ -232,7 +232,7 @@ flowchart LR
 | `task review <id> --no-write --ref <commit> [--base] [--mode] [--report-file] [--goal-file] [--instructions-file] [--sent-file] [--setup]` | `get`、`issue`、`ensure_clone`、`trial_setup`(`--setup`。`copy_env_files`、`setup_command`)、`review_by`(`build_review_prompt`、`review_result`、goldfish なら `combine_reviews`)、`snapshot`、`restore` | 読むだけ | worktrees(`<id>-review-trial`。終われば消す)、logs(`<id>-review-trial.log`)、review-trials |
 | `task start <id>` | `get`、`set_status(Ready)`、`sync` | 読む、Status | runs、events |
 | `task comment <id> ("text" \| --file \| -)` | `comment_text`(引数、`--file` か `-` の標準入力。UTF-8、BOM 付きの UTF-16。空と `<!-- task-hub` で始まる文は何も書かずにエラー)、`get`、`human_comment`(`DATA/human-comment-<id>-<pid>.md` から `gh issue comment --body-file`) | 読む、Issue にコメント(人として。印なし) | なし |
-| `task send-back <id> ("text" \| --file \| -)` | `comment_text`、`get`(`StatusLifecycle.sendable_back` でなければ、または実行が生きていれば、何も書かずにエラー)、`parallel`、`human_comment`、キューにあれば `queue_drop`、`set_status(Ready)`、`sync(started_here=True)`(4.11) | 読む、Issue にコメント、Status、開始 | merge-queue(キューにあったとき)、runs、events |
+| `task send-back <id> ("text" \| --file \| - \| --choice <n> ["note"])` | `comment_text`、`get`(`StatusLifecycle.sendable_back` でなければ、または実行が生きていれば、何も書かずにエラー。`--choice` は Blocked で、`asked` が選択肢のある質問を返し、番号がその範囲にあるときだけ。答えは `answer_text`)、`parallel`、`human_comment`、キューにあれば `queue_drop`、`set_status(Ready)`、`sync(started_here=True)`(4.11) | 読む、Issue にコメント、Status、開始 | merge-queue(キューにあったとき)、runs、events |
 | `task new` | `cmd_new`、`create_task` | Issue、カード、欄、Blocked by | events、asked |
 | `task intake` | `intake_config`、`intake_stream`(ntfy の購読)、`parse_intake`、`intake_message`、`create_task`。ボタンの文(`task-hub ` で始まる)は `action_message`(`action_token` で確かめ、`pr_view`、`queue_entry`、`enqueue` か `gh pr close` と `set_status(Blocked)`) | 文ごとに Issue、カード、欄(Backlog)。ボタンごとにボードを読む、`gh pr view`、Merge は `cmd_merge` と同じ、Reject は PR を閉じる、Issue のコメント、Status | intake、intake-actions、merge-queue、events |
 | `task merge [<id>] [--cancel]` | `merge_config`、`get`、`enqueue`(`queue_entry`。PR がなければ `find_pr`)、`change_queue`、`set_status(wait for merge)`(列があるとき。Blocked からは列がなければ In review) | 読む、Status | merge-queue、events |
@@ -812,6 +812,11 @@ sequenceDiagram
     Note over S,GH: 実行の終わりに upsert_pr が開いている同じ PR を gh pr edit で更新する
 ```
 
+- `--choice <番号>`(Blocked の質問に選択肢があるとき): `comment_text` の文は補足(なくてもよい)。`get` の Status が Blocked で、
+  `asked(id)` が選択肢のある質問を返し、番号が `1..選択肢の数` のときだけ進みます。`asked` は `events.jsonl` の、そのカードの
+  いちばん新しい Status の出来事を見ます(Blocked で digest に `choices` があるとき)。ほかの列に動いた、別の理由で Blocked に
+  なった、新しい質問が出た、のどれでも古い質問は消えます。GitHub は読みません。断るときは何も書きません。
+  コメントは `answer_text` の `Answer: 2. <選択肢>`、`Question: <質問>`、補足の順です(印なし)。そのあとは文のときと同じです
 - 先にコメントを書くので、そのあと(キュー、Status、開始)が失敗しても、コメントは Issue に残ります。もう一度
   `task send-back` するとコメントは 2 つになります
 - キューから出すのは `task merge --cancel` と同じ `queue_drop` です。キューがちょうどその PR を進めている同期と重なる
@@ -895,6 +900,9 @@ GitHub に置く task-hub の印: Issue のコメントの先頭の `<!-- task-h
 `[--flaky-days]` 日(既定 30、`FLAKY_DAYS`)のうちの `ci-rerun` の `tests` を数えます。`id` と `sha` が同じ次の
 `ci-rerun-result`(ファイルの順で、その `ci-rerun` のあと)が `passed` なら `passed_again` にも数えます(Blocked のあと
 `task merge` でまた入れると、同じコミットで 2 回走らせ直すことがあるため)。`metrics.jsonl` に入れないのは、そこを読むものが実行を数えるためです。
+Blocked の digest の `reason` は `## Blocked` の 1 行目だけで、エージェントが選択肢を書いたとき(`choices_of` が読めたとき)は
+`choices`(`["1. ... (recommended)", "2. ..."]`)が入ります。読めない形(番号が飛ぶ、1 つだけ、4 つ以上、長すぎる、ほかの文が混じる)は
+`choices` なしで、Issue と PR には `## Blocked` の全文が残ります。
 空の欄は書きません。`digest` のキーは `DIGEST_KEYS` の順で、中身は [operations.md の「判断用の要点」](../operations.md#判断用の要点digest)。
 `check`(レポートの `### How to check it yourself` の最初の手順)は、その節のないレポートでは入りません。task-rs の TUI
 (`rust/src/tui.rs`)も詳細の欄に出します。
@@ -1142,6 +1150,7 @@ GitHub と話す呼び出しは `run(..., timeout=)` で時間を区切ります
 | GitHub の失敗(同期の中) | その回の `github_errors` に出し、次の回にまた試す。watch は止めない |
 | GitHub の呼び出しが `NET_SECONDS` 返事をしない | 子を止めて `NetTimeout`(`RuntimeError`)にする。同期の中なら上の行と同じ。開始の中ならカードを Blocked にしない。書き込みはすぐやり直さない(上の「時間制限」) |
 | GitHub の失敗(実行の終わり) | レポートを worktree に残し、次の同期が止まった実行として Blocked にする(段階が空なので再開しない) |
+| `## Blocked` の選択肢が読めない | `choices_of` は例外を出さず、選択肢なしにする。`finish` が実行のログに 1 行書き、カードは今までの Blocked になる。文は Issue と PR に残り、人は文で答える |
 | 開始の失敗 | カードを Blocked にし、理由をコメントする。herdr のペインが 2 回とも実行を始めなかったときは「the run did not start in herdr ...」。`[sandbox]` が使えない、Goal の Rules に知らない語がある、Goal の Budget に読めない行(`paid api` か `有料 API` を含む行、数字と単位を含む行、`Budget` か `予算` で始まる見出し、Budget の外の `paid api:` の行を含む)がある、`paid api:` の `[balance]` がない、もここ(エージェントは起動しない) |
 | 残高が足りない(`[balance]` が 0 以外、60 秒で終わらない) | エージェントを起動せずに Blocked(`blocked_by: balance`)。理由はコマンドの出力の最後の行。replanner は動かさない |
 | 予算の確認の失敗(`over_budget` の例外) | ログに 1 行出して無視する(実行を止めない) |
@@ -1255,6 +1264,11 @@ GitHub と話す呼び出しは `run(..., timeout=)` で時間を区切ります
 32. 作業メモ `.task-notes.md` は、コミット、PR、Issue、通知、reviewer のプロンプトと worktree のどれにも出ない。レビューの前後で
     中身は変わらず、レビュー中に止まっても残る。ない、空、壊れた文字、`NOTES_LIMIT` より大きいメモでも再開は進む。
     メモは再開のプロンプトと、レポートなしで終わった実行の次の開始のプロンプトに入り、レポートがある実行の終わりに消える
+33. Blocked の選択肢の答え(`task send-back --choice`)は、いちばん新しい質問にだけ効く。選択肢がない、番号が範囲の外、新しい Status の
+    出来事がある、カードが Blocked でない、のどれでも何も書かずに断る。答えは人のコメントを残してから Ready に戻し、Goal は変えない。
+    読めない選択肢は選択肢のない Blocked と同じに扱い、実行を止めない。digest の `reason` は選択肢の有無にかかわらず 1 行目だけ
+    (`test_send_back_choice_answers_with_one_comment_and_reruns_on_the_same_pr`、`test_send_back_choice_refuses_without_writing_anything`、
+    `test_an_old_one_line_blocked_and_a_broken_one_keep_the_text_and_never_stop_the_run`)
 
 ## 10. テストの仕組み
 

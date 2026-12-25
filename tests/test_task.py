@@ -663,6 +663,13 @@ if mode == "route":  # review items, then the learning route worker/PROMPT.md as
                "  - Explain yourself: why is the greeting a file, not code?\n")
 if mode in ("blocked", "stuck"):  # stuck = blocked before changing anything
     report = "## Blocked\n\nNeed the Stripe test key.\n\n" + report
+if mode == "choices":  # a Blocked with a question, options and a recommendation (worker/PROMPT.md)
+    report = ("## Blocked\n\nShould an empty name block saving?\n\n1. Block it and show an error\n"
+              "2. Save it as \"Untitled\"\n   under the name field\n\nRecommended: 1 (the other fields do)\n\n" + report)
+if mode == "badchoices":  # numbers that skip: not choices, but the text must stay
+    report = "## Blocked\n\nShould an empty name block saving?\n\n1. Block it\n3. Save it\n\n" + report
+if mode == "longblocked":  # several lines, no options: the Issue keeps all, the digest only the first
+    report = "## Blocked\n\nNeed the Stripe test key.\nIt is in the vault, not in the repo.\n\n" + report
 if mode == "utf16":  # what PowerShell 5.1's `>` and Out-File write on Windows
     Path(".task-report.md").write_text(report, encoding="utf-16")
 elif mode != "noreport":
@@ -5502,7 +5509,8 @@ os.execv(real, [real, *sys.argv[1:]])
         blocks = re.findall(r"(?ms)^```markdown\n(.*?)^```", prompt)
         self.assertEqual([re.findall(r"(?m)^#+ .*", b) for b in blocks],
                          [["## Report", "### Summary", "### How to check it yourself", "### Details",
-                           "## Please review"], ["## Blocked"]])
+                           "## Please review"], ["## Blocked"], ["## Blocked"]])  # the 2nd: a question with options
+        self.assertIn("\n1. ", blocks[2])  # the example is options, as choices_of reads them
         self.assertRegex(blocks[0], r"^## Report\n\n### Summary\n\n- ")  # the summary is the first thing in it
         self.assertIn("### How to check it yourself\n\n1. ", blocks[0])  # card 3 (task-gpui) looks for this heading
         for words in ("3 to 5 short bullets", "commands,\ncommit hashes, and line numbers out of it",
@@ -6031,6 +6039,106 @@ os.execv(real, [real, *sys.argv[1:]])
         second = self.agent_calls()[1]["prompt"]
         self.assertIn("> The test key is in the vault.\n> 鍵は金庫に。", second)
         self.assertIn("An earlier run of this task stopped", second)
+
+    # --- Blocked with choices: shown everywhere, answered with `task send-back --choice` ---
+
+    def blocked_with(self, mode):
+        tid = self.new(mode)
+        self.task("start", tid)
+        self.assertEqual(self.wait(tid), "Blocked")
+        self.wait_ended(tid)
+        return tid
+
+    def test_choices_of_reads_only_a_clean_question_with_two_or_three_options(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("th", BIN.parent / "task_hub.py")
+        th = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(th)
+        ok = "Q?\n\n1. A\n2. B\n   more\n3. C\n\nRecommended: 2 (why)"
+        self.assertEqual(th.choices_of(ok), ("Q?", ["A", "B more", "C"], 2))
+        self.assertEqual(th.choices_of("Q?\n1. A\n2. B"), ("Q?", ["A", "B"], 0))
+        self.assertEqual(th.choices_of("Q?\n1. A\n2. B\nRecommended: 9")[2], 0)  # a number that does not fit: no star
+        for bad in ("", "Need the key.", "Need the key.\nIt is in the vault.", "Q?\n1. A", "Q?\n1. A\n2. B\n3. C\n4. D",
+                    "Q?\n1. A\n3. B", "Q?\n2. A\n3. B", "Q?\n- A\n- B", "Q?\n1. A\n2. B\nAlso this.",
+                    "Q?\n1. A\n2. B\n\nQ2?\n1. A\n2. B", "1. A\n2. B\n3. C", "Q" * 241 + "\n1. A\n2. B",
+                    "Q?\n1. A\n2. " + "x" * 101, "Recommended: 1\n1. A\n2. B"):
+            self.assertEqual(th.choices_of(bad), ("", [], 0), bad)
+
+    def test_a_blocked_with_choices_shows_them_on_the_issue_the_pr_the_event_and_the_notification(self):
+        tid = self.blocked_with("choices")
+        last = self.comments(tid)[-1]
+        self.assertIn('## Blocked\n\nShould an empty name block saving?\n\n1. Block it and show an error\n'
+                      '2. Save it as "Untitled"\n   under the name field\n\nRecommended: 1 (the other fields do)', last)
+        self.assertIn("Recommended: 1", self.pr(tid)["body"])
+        d = self.events_of(tid)[-1]["digest"]
+        self.assertEqual(d["reason"], "Should an empty name block saving?")
+        self.assertEqual(d["choices"], ["1. Block it and show an error (recommended)",
+                                        '2. Save it as "Untitled" under the name field'])
+        self.wait_for(lambda: self.notifications_of(tid, "Blocked"))
+        body = self.notifications_of(tid, "Blocked")[0][-1]
+        self.assertIn("reason: Should an empty name block saving?\nchoices: 1. Block it and show an error (recommended)\n"
+                      "choices: 2. Save it", body)
+        digest = self.task("events", "--digest")
+        self.assertIn("choices: 1. Block it and show an error (recommended)", digest)
+
+    def test_an_old_one_line_blocked_and_a_broken_one_keep_the_text_and_never_stop_the_run(self):
+        one = self.blocked_with("blocked")
+        self.assertIn("## Blocked\n\nNeed the Stripe test key.\n\n## Report", self.comments(one)[-1])
+        self.assertEqual(self.events_of(one)[-1]["digest"]["reason"], "Need the Stripe test key.")
+        self.assertNotIn("choices", self.events_of(one)[-1]["digest"])
+        long = self.blocked_with("longblocked")
+        self.assertIn("Need the Stripe test key.\nIt is in the vault, not in the repo.", self.comments(long)[-1])
+        self.assertEqual(self.events_of(long)[-1]["digest"]["reason"], "Need the Stripe test key.")
+        bad = self.blocked_with("badchoices")
+        self.assertIn("1. Block it\n3. Save it", self.comments(bad)[-1])
+        self.assertNotIn("choices", self.events_of(bad)[-1]["digest"])
+        self.assertEqual(self.status(bad), "Blocked")
+
+    def test_send_back_choice_answers_with_one_comment_and_reruns_on_the_same_pr(self):
+        tid = self.blocked_with("choices")
+        url = self.pr(tid)["url"]
+        before = len(self.comments(tid))
+        out = self.task("send-back", tid, "--choice", "2", "Only for new users.")
+        self.assertIn("  answer: 2\n", out)
+        mine = self.comments(tid)[before:before + 1]
+        self.assertEqual(mine, ['Answer: 2. Save it as "Untitled" under the name field\n\n'
+                                "Question: Should an empty name block saving?\n\nOnly for new users.\n"])
+        self.wait(tid)
+        self.wait_ended(tid)
+        prompt = self.agent_calls()[1]["prompt"]
+        self.assertIn("> Answer: 2. Save it as", prompt)
+        self.assertIn("> Only for new users.", prompt)
+        self.assertEqual(self.pr(tid)["url"], url)
+        self.assertEqual(len(self.gh()["prs"]), 1)
+
+    def test_send_back_choice_works_without_a_note_and_a_text_still_works(self):
+        tid = self.blocked_with("choices")
+        before = len(self.comments(tid))
+        self.task("send-back", tid, "--choice", "1")
+        self.assertTrue(self.comments(tid)[before].startswith("Answer: 1. Block it and show an error\n\nQuestion:"))
+        self.assertNotIn("(recommended)", self.comments(tid)[before])
+        self.wait_ended(tid)
+        again = self.blocked_with("choices")
+        self.assertIn("  from: Blocked\n", self.task("send-back", again, "Just block it."))
+        self.assertEqual(self.comments(again)[-1].strip(), "Just block it.")
+
+    def test_send_back_choice_refuses_without_writing_anything(self):
+        plain = self.blocked_with("blocked")
+        withc = self.blocked_with("choices")
+        ok = self.new("ok")
+        self.task("start", ok)
+        self.assertEqual(self.wait(ok), "In review")
+        self.wait_ended(ok)
+        calls, counts = len(self.agent_calls()), {t: len(self.comments(t)) for t in (plain, withc, ok)}
+        self.assertIn("no question with choices", self.task("send-back", plain, "--choice", "1", code=1))
+        self.assertIn("the question has 2 options", self.task("send-back", withc, "--choice", "3", code=1))
+        self.assertIn("not Blocked", self.task("send-back", ok, "--choice", "1", code=1))
+        self.assertIn("needs the number", self.task("send-back", withc, "--choice", "0", code=2))
+        self.assertIn("needs the number", self.task("send-back", withc, "--choice", "x", code=2))
+        self.move(withc, "In review")  # dragged away by hand
+        self.assertIn("not Blocked", self.task("send-back", withc, "--choice", "1", code=1))
+        self.assertEqual({t: len(self.comments(t)) for t in (plain, withc, ok)}, counts)
+        self.assertEqual(len(self.agent_calls()), calls)
 
     def test_send_back_takes_a_queued_pr_out_of_the_merge_queue(self):
         self.queue_on()

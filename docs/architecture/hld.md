@@ -216,6 +216,10 @@ PR の全部を読むレビューのうち、PR が変えたファイルが全�
 止まったとき(エージェントが `## Blocked` を書いた)は、finish がカードを Blocked にしたあと、replanner が
 理由を仕分けて Issue にコメントします。人が Goal に答えを書き足すか、Issue や PR にコメントして Ready に戻すと、同じブランチと
 PR で続きます。前回の実行より後の人のコメントは、次の実行のプロンプトと reviewer に渡ります([task-format.md](../task-format.md#人のコメント))。
+エージェントが判断を求めて止まるときは、`## Blocked` に番号付きの選択肢(2 つか 3 つ)とおすすめを書けます。`finish` が全文を
+Issue と PR に残し、`events.jsonl` の digest に `choices` を入れます(通知の本文と `task events --digest` に出る)。人は
+`task send-back <番号> --choice 2` で答えます。`asked` が、そのカードのいちばん新しい Status の出来事が選択肢のある Blocked かを
+確かめ、答えを人のコメントにして Ready に戻します([設計メモ](designs/blocked-choices.md))。通知のボタンは今の版にはありません。
 
 結果を読んで直してほしいときは、`task send-back <番号> "文"` の 1 回で差し戻せます。あなたの `gh` で Issue にコメントし
 (task-hub の印は付けない)、In review、wait for merge、Blocked のカードを Ready に戻して、その場で始めます。PR は開いたままで、

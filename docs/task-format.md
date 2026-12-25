@@ -265,6 +265,8 @@ checker =           ; task check のエージェント。空か agent = カー�
 ## Blocked                 <- only when stuck; everything else still gets written
 
 Need the Stripe test key.
+                           <- for a decision: a one-line question, then 2 or 3 options numbered from 1 and
+                              `Recommended: <number> (<why>)`; `task send-back <id> --choice <number>` answers
 
 ## Report
 
@@ -339,6 +341,7 @@ Please review の最後の項目は、人がコードを自分で探して理解
 
 実行が終わるたびに、task-hub は Issue に 1 件コメントします。先頭の `<!-- task-hub report -->` が目印で、
 いちばん新しいものがそのタスクの現在のレポートです。再実行のときはこれがエージェントに伝えられます。
+`## Blocked` は、エージェントが書いた全文がそのまま入ります(1 行目の後ろに、選択肢や説明があるとき)。
 
 ```markdown
 <!-- task-hub report -->
@@ -402,6 +405,9 @@ Decision: answered
   ユーザーの種類が Bot、または名前が `[bot]` で終わる)は入れません
 - エージェントは、コメントを Goal への追加の指示として扱い、レポートの Report の詳細(`### Details`)の中に `Comments:` で始まる箇条書きで、
   コメントごとに何をしたか、しなかったならその理由を書きます([worker/PROMPT.md](../worker/PROMPT.md) の最後の部分)
+- Blocked の質問に選択肢があるときの `task send-back <番号> --choice 2` も、`Answer: 2. ...` と `Question: ...` の
+  1 つの人のコメントになります。選択肢の形は、`## Blocked` の 1 行目が質問、続く `1.`、`2.`(最大 `3.`)が選択肢、
+  最後に任意の `Recommended: <番号>` です。形が崩れていれば選択肢なしとして読み、文で答えます
 - ターミナルからは `task comment <番号> "文"`(コメントだけ)と `task send-back <番号> "文"`(コメントして走らせ直す)で
   書けます。どちらも印のない、あなたのコメントになります([usage.md](usage.md#差し戻すtask-commenttask-send-back))
 - reviewer にも同じコメントが Goal のすぐ後に渡り、受け入れ条件と同じように 1 つずつ確かめます

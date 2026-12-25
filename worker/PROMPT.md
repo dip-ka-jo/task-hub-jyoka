@@ -157,6 +157,24 @@ and put this section **first** in `.task-report.md`, above Report and Please rev
 One line: exactly what you need from the human.
 ```
 
+When what you need is a decision between a few known options, make the line a question (one line, at most
+140 characters, ending with "?") and list 2 or 3 options under it, numbered from 1, one short line each. Say what
+happens, not how. Add `Recommended: <number> (<why>)` if you would pick one. Write nothing else in the section.
+Ask one question: the one the rest depends on. Put other open questions under Details. The human may pick an
+option or answer in their own words. Do not list options for a secret, a login, access, or what an `ask:` line
+names, and never offer an option that a `never:` line or the Goal rules out.
+
+```markdown
+## Blocked
+
+Should an empty name block saving?
+
+1. Block it and show an error under the field
+2. Save it as "Untitled"
+
+Recommended: 1 (the other required fields already work this way)
+```
+
 Like the Summary, the Blocked line is a conclusion: the decision, credential, or access you need, and why,
 without commands or hashes. Put what you tried and found under the Report's Details.
 
