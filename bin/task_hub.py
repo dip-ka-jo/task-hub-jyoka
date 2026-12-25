@@ -6163,8 +6163,13 @@ def failed_tests(repo, failed):
     for c in failed:
         if not (m := ACTIONS_JOB.match(c.get("link") or "")):
             continue
+        url = f"repos/{repo}/actions/jobs/{m[1]}/logs"
         try:
-            r = run(GH, "api", f"repos/{repo}/actions/jobs/{m[1]}/logs", timeout=NET_SECONDS)
+            # gh 2.101 refuses a log with terminal escape sequences (exit 1) unless told otherwise; test_names strips
+            # them. A gh that does not know the flag fails the same way, so ask again without it.
+            r = run(GH, "api", url, "--allow-escape-sequences", timeout=NET_SECONDS)
+            if r.returncode != 0 and "--allow-escape-sequences" in (r.stderr or ""):
+                r = run(GH, "api", url, timeout=NET_SECONDS)
         except FileNotFoundError:
             break
         except RuntimeError:  # no answer: the rerun goes on without the names

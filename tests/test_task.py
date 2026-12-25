@@ -394,10 +394,20 @@ elif cmd == ["run", "rerun"]:  # db["reruns"]: what was run again; db["rerun_fai
 elif a[0] == "api" and re.fullmatch(r"repos/[\w.-]+/[\w.-]+/actions/jobs/\d+/logs", a[1]):
     # REST: a job's log as plain text (db["job_logs"][job id]); db["job_log_reads"]: the jobs read. Without a log,
     # GitHub's 404 (its logs expired, or were deleted)
+    # Like gh 2.101: a log with terminal escape sequences is refused (exit 1) unless --allow-escape-sequences is
+    # given; db["gh_old"]: a gh that does not know that flag at all
     job = a[1].split("/")[-2]
+    if "--allow-escape-sequences" in a and db.get("gh_old"):
+        print("unknown flag: --allow-escape-sequences", file=sys.stderr)
+        sys.exit(1)
     db.setdefault("job_log_reads", []).append(job)
     if job in db.get("job_logs", {}):
         raw = db["job_logs"][job]
+        if "\x1b" in raw and "--allow-escape-sequences" not in a:
+            print("the response contains terminal escape sequences; pass --allow-escape-sequences to output it "
+                  "anyway", file=sys.stderr)
+            raw = ""
+            code = 1
     else:  # not fail(): the read is recorded all the same
         print("gh: Not Found (HTTP 404)", file=sys.stderr)
         code = 1
@@ -8251,6 +8261,33 @@ os.execv(real, [real, *sys.argv[1:]])
         self.assertEqual(task.test_names(log), ["test_app.AppTest.test_old", "test_app.AppTest.test_new",
                                                 "tests/test_web.py::test_login", "parser::tests::reads_events",
                                                 "TestQueue/second", "test_app.AppTest.test_noted"])
+
+    def rerun_tests_with(self, log, **flags):
+        self.queue_on()
+        tid, = self.in_review("first")
+        self.failing_check(tid)
+        db = self.gh()
+        db["job_logs"] = {"1": log}
+        db.update(flags)
+        self.save_db(db)
+        self.task("merge", tid)
+        self.assertIn("running the failed jobs again once", self.task())
+        rerun, = [e for e in self.events_of(tid) if e["event"] == "ci-rerun"]
+        return rerun, self.gh()
+
+    def test_failed_test_names_are_read_from_a_log_with_escape_sequences(self):
+        rerun, db = self.rerun_tests_with("\x1b[31mFAIL: test_a (test_app.AppTest.test_a)\x1b[0m\n")
+        self.assertEqual(rerun["tests"], ["test_app.AppTest.test_a"])
+        self.assertEqual(len(db["reruns"]), 1)
+
+    def test_failed_test_names_are_read_with_a_gh_that_does_not_know_the_escape_flag(self):
+        rerun, db = self.rerun_tests_with("FAIL: test_a (test_app.AppTest.test_a)\n", gh_old=True)
+        self.assertEqual(rerun["tests"], ["test_app.AppTest.test_a"])
+
+    def test_the_rerun_goes_on_without_names_when_the_log_cannot_be_read(self):
+        rerun, db = self.rerun_tests_with("x\n", gh_old=True)  # no flag known and a log with no test
+        self.assertEqual(rerun["tests"], [])
+        self.assertEqual(len(db["reruns"]), 1)
 
     def test_a_check_that_fails_again_on_the_same_commit_blocks_with_the_second_run(self):
         self.queue_on()
