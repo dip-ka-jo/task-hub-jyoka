@@ -446,7 +446,9 @@ flowchart TB
 - Windows は、Kiro IDE のチャット(「セットアップして」)から `windows\install.ps1` が入れ、`-Watch` で Task Scheduler に
   `task watch` を常駐させます([windows-quickstart.md](../windows-quickstart.md)、[windows.md](../windows.md))。
   動かす用の clone は、Mac と同じくリリースのタグ(v0.12.0 以上)を使います。診断は `windows\doctor.ps1`、アンインストールは
-  `windows\uninstall.ps1`(インストーラが記録したものだけを消す)
+  `windows\uninstall.ps1`(インストーラが記録したものだけを消す)。拡張のない Kiro にボードの拡張を入れるのも、
+  `task _kiro-extension --install-missing`(Mac と同じ処理。PowerShell には書き直さない)で、入れたことは
+  `install-manifest.json` の `kiro-extension` に残る
 - 複数マシンで同じボードを動かすことは想定していません(実行の記録が手元にしかないため)
 
 ## 8. 品質の目標

@@ -189,6 +189,8 @@ Get-Command task -All
   作ります(すでにあれば、それを使います)。列と欄も task-hub に合わせます
 - 設定: 無い項目だけを足します(`[board]`、`[runner] agent = kiro`、`[check] kiro = kiro-cli whoami`)。書いてある値は
   変えません。足す前の内容は `config.ini.bak-<日時>` に残します
+- 新しく作るときだけ、`[merge] queue = on` も書きます(Kiro のボードの承認ボタンは `task merge` を動かし、これが要ります)。
+  今ある `config.ini` には足しません
 - 最後に `task list` を動かして、ボードとつながることを確かめます
 
 **すでにあるボードを使うときは**、インストーラの前に `[board]` だけを書いておきます(下の例の 2 行)。そのボードの列と
@@ -418,7 +420,12 @@ powershell -ExecutionPolicy Bypass -File windows\uninstall.ps1 -Yes
 | 10 | 使用量の記録 | 作業が終わったあと `task stats` | 使ったクレジットが出る(kiro-cli)。出なくても、作業には影響しない |
 | 11 | フックとワークフロー | Kiro を再起動し、カードが In review になったあと、Kiro のチャットに何か書く。`/chief` を開いておく | チャットに `task-hub: new events since your last message:` が入る。`/chief` のチャットに知らせが来る。Kiro がコマンドを cmd と PowerShell のどちらで動かすかは確かめていません(両方で動くように書いています) |
 | 12 | Slackトリアージ | Slack でスレッドを選んでコピー(Ctrl+C)し、Ctrl+Alt+S を押す | 30 秒ほどで「タスクにしますか？」の画面が出て、日本語が読める。「登録」で Backlog にカードができる。黒い窓が出ない。サインインし直しても Ctrl+Alt+S が効く |
-| 13 | Kiro のボードの拡張 | [kiro-ide.md の 10 章](kiro-ide.md#入れる)のとおりリリースの `.vsix` を入れ、Kiro を再読み込みする。`task update` を 2 回動かし、2 回目に `kiro_extension:` の行が出ないこと(入れた版が最新) | アクティビティバーの task-hub にカードが出て、日本語が読める。ステータスバーに件数が出る。カードの Goal、変更、ログが開く。黒い窓が出ない |
+| 13 | Kiro のボードの拡張 | インストーラ(`install.ps1`)を実行し、`9. Kiro との連携` の行に `ボードの拡張: <版> installed in ...` が出ることを見る。Kiro を再読み込みする。もう一度インストーラを実行し、拡張の行が出ないこと(入れ直さない)。出なかった、または失敗と出たときは、[kiro-ide.md の 10 章](kiro-ide.md#入れる)のとおりリリースの `.vsix` を手で入れる | アクティビティバーの task-hub にカードが出て、日本語が読める。ステータスバーに件数が出る。カードの Goal、変更、ログが開く。黒い窓が出ない。診断(`doctor.ps1`)に `ボードの拡張: 入っています(<版>)` と出る |
+| 14 | 承認ボタンと拡張の取り外し | 手順 13 の続き。`~\.config\task-hub\config.ini` に `[merge]` の `queue = on` があるのを見る。In review のカードの判断の画面で「承認」を押す(試験用のボードで)。Kiro の拡張の画面で拡張をアンインストールし、インストーラをもう一度実行する | 承認でマージの順番待ちに入る。外した拡張は戻らない。`uninstall.ps1 -Yes` のあと、入れたままの拡張は外れる |
+| 15 | Kiro の CLI の場所 | `Get-Command kiro` と、`$env:LOCALAPPDATA\Programs\Kiro\bin\kiro.cmd` があるかを見る。`kiro --list-extensions` が動くこと | どちらかで見つかる。どちらにもないときは、`where.exe /R $env:LOCALAPPDATA kiro.cmd` で場所を探して担当者に伝える(コードの `IDE_CLI_PLACES` を直す) |
+
+手順 13 の Kiro の CLI は、`PATH` の `kiro`、なければ `%LOCALAPPDATA%\Programs\Kiro\bin\kiro.cmd` を探します。後者は
+VS Code と同じ作りを前提にした推測で、Windows の実機ではまだ確かめていません(15 で確かめます)。
 
 ## 11. 困ったとき(エラーと対処)
 

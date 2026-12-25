@@ -243,7 +243,7 @@ flowchart LR
 | `task events`、`task stats` | `events_named`、`cmd_stats`、`flaky_lines` | なし | なし |
 | `task digest` | `digest_report`(`digest_groups`、`digest_item`、`run_totals`)、`board_url` | なし(ボードの URL は board-meta から) | なし |
 | `task update` | `cmd_update`、`restart_watch`、`copy_kiro`、`kiro_extension`。かんたんセットアップで入れた clone は `update_by_installer`(新しい版のインストーラを動かし、拡張もそのインストーラが入れる。最新の版なら `kiro_extension` だけ) | なし(origin のタグを読む)。拡張が古い IDE があるときだけ `gh release download` | LIB を新しい版に、Kiro のフックとワークフローのコピー、IDE のボードの拡張 |
-| `task _kiro-extension [--install-missing]` | `cmd_kiro_extension`、`kiro_extension_run`、`kiro_extension`(内部用。`--install-missing` は `kiro/install.sh` だけ。`kiro/install.sh` と `windows/install.ps1` の 9 の段階が呼ぶ) | 同上 | IDE のボードの拡張(この clone の版) |
+| `task _kiro-extension [--install-missing]` | `cmd_kiro_extension`、`kiro_extension_run`、`kiro_extension`(内部用。`--install-missing` は、かんたんセットアップの `kiro/install.sh` と `windows/install.ps1` の 9 の段階が付ける。`task update` は付けない) | 同上 | IDE のボードの拡張(この clone の版) |
 | `task feedback` | `cmd_feedback`、`open_in_browser` | なし(ブラウザで Issue の画面を開くだけ) | なし |
 | `task _run <id>` | `cmd_run` | 3.3 の図 | runs、logs、metrics、events |
 | `task _fix <id> <base>` | `cmd_fix`、`fix_conflicts`、`build_fix_prompt`(`launch_fix` が起動) | `issue`(Goal)、git push、Issue にコメント、Blocked のときだけ Status | runs、logs、events |
@@ -862,7 +862,7 @@ sequenceDiagram
 | `share/prompts/<id>-notes.md` | `hide_notes`(reviewer を起動する前に、worktree の `.task-notes.md` をバイトのまま移す)。`unhide_notes`(reviewer が終われば、すべての `task _run` の最初)が戻して消す | `unhide_notes` | エージェントの作業メモ(Markdown)。worktree の `.task-notes.md` は、レポートがある実行の終わりに消す |
 | `share/prompts/<id>-report.md` | `hide_report`(goldfish の視点、light と delta のレビュアーを起動する前に、worktree の `.task-report.md` を移す)。`unhide_report`(視点が終われば、`review`、`finishing` から再開した `task _run`)が worktree に戻して消す。`launch` と、ほかの段から始まる `task _run` も消す | `unhide_report`、`sync`(死んだ実行のレポートを Issue に書くとき) | Markdown(実装エージェントのレポート) |
 | `share/prompts/<id>-finish.json` | `task _run`(`finishing` の前)。`launch` が消す | 再開した `task _run`(`finishing` から) | `{code, review, blocked, verdict}`: エージェントの終了コード、自動レビューの節、レビューの Blocked の理由、Review 欄に入れる最後の判定(レビューがなければ空。古い記録にはない) |
-| `state/install-manifest.json` | Mac: `kiro/install.sh`、`note_install_copy`(フックとワークフローの SHA-256 だけ)。Windows: `windows/install.ps1`、`note_install_copy` | アンインストール、診断、インストーラ自身 | JSON。`python`(`task` が使う Python)、`installed`(インストーラが置いたものだけ。すでにあった git、Python、gh は書かない。`uv-python` は uv にその版がなかったときだけ。`git-credential` はインストーラの gh を git のログインに使う設定をしたときの gh。アンインストールはその gh を指す `credential.<URL>.helper` だけを外す。Mac も同じ)、`sha256`。Windows の `installed` は `git`、`git-path`、`uv`、`uv-python`、`gh`、`git-credential`、`kiro-cli`、`kiro-cli-path`、`task-hub`、`task`(`task.cmd`)、`task-sh`(Git Bash 用)、`user-path`(`*-path` はユーザーの PATH に足した項目)、`config`(作ったときだけ)、`kiro-skill-task`、`kiro-skill-chief`(ジャンクション)、`kiro-steering`、`kiro-hook`、`kiro-workflow`(コピー。`sha256` に中身。フックとワークフローは `task _kiro-copy` が書く Windows の形)、`kiro-settings`(Workflows を有効にした settings.json。消さない)、`watch`(`scheduled-task:task-hub watch` か、スタートアップの `.lnk`)、`slack-triage`(`slack-triage.cmd`)、`slack-triage-autostart`(`scheduled-task:task-hub slack-triage` か `.lnk`) |
+| `state/install-manifest.json` | Mac: `kiro/install.sh`、`note_install_copy`(フックとワークフローの SHA-256 だけ)。Windows: `windows/install.ps1`、`note_install_copy` | アンインストール、診断、インストーラ自身 | JSON。`python`(`task` が使う Python)、`installed`(インストーラが置いたものだけ。すでにあった git、Python、gh は書かない。`uv-python` は uv にその版がなかったときだけ。`git-credential` はインストーラの gh を git のログインに使う設定をしたときの gh。アンインストールはその gh を指す `credential.<URL>.helper` だけを外す。Mac も同じ)、`sha256`。Windows の `installed` は `git`、`git-path`、`uv`、`uv-python`、`gh`、`git-credential`、`kiro-cli`、`kiro-cli-path`、`task-hub`、`task`(`task.cmd`)、`task-sh`(Git Bash 用)、`user-path`(`*-path` はユーザーの PATH に足した項目)、`config`(作ったときだけ)、`kiro-skill-task`、`kiro-skill-chief`(ジャンクション)、`kiro-steering`、`kiro-hook`、`kiro-workflow`(コピー。`sha256` に中身。フックとワークフローは `task _kiro-copy` が書く Windows の形)、`kiro-settings`(Workflows を有効にした settings.json。消さない)、`kiro-extension`(`<拡張の ID>@<タグ>`。かんたんセットアップが拡張のない Kiro に入れたときだけ。`windows/uninstall.ps1` は、記録があり、拡張がまだ Kiro にあるときだけ `--uninstall-extension` で外す。`windows/doctor.ps1` は拡張の有無と版を言うだけ)、`watch`(`scheduled-task:task-hub watch` か、スタートアップの `.lnk`)、`slack-triage`(`slack-triage.cmd`)、`slack-triage-autostart`(`scheduled-task:task-hub slack-triage` か `.lnk`) |
 | `state/gh-login.ps1`、`state/kiro-login.ps1` | `windows/install.ps1`(ログインが要るとき) | 別の PowerShell の窓(動き出すと自分を消す)。ログインが済むとインストーラが消す | PowerShell(BOM 付き UTF-8) |
 
 `state` は `~/.local/state/task-hub`、`share` は `~/.local/share/task-hub` です。
@@ -1282,7 +1282,10 @@ GitHub と話す呼び出しは `run(..., timeout=)` で時間を区切ります
   `windows/doctor.ps1`(診断。ユーザーフォルダーの下のファイルを何も変えないことも確かめる)は、
   一時的なユーザーフォルダー、偽物の GitHub Releases(手元の HTTP サーバー)、HKCU の下のテスト用の鍵を
   ユーザーとマシンの環境(PATH)にして動かし、本物の PATH を変えない。CI の `standard-user` のジョブは、同じテストを
-  管理者でない標準のユーザーで動かす(`tests/ci/as-standard-user.ps1`。タスク スケジューラでそのユーザーとして)
+  管理者でない標準のユーザーで動かす(`tests/ci/as-standard-user.ps1`。タスク スケジューラでそのユーザーとして)。
+  Kiro の CLI は偽物の `kiro.exe`(`TASK_TEST_IDE_CLIS`。空の値は PowerShell から見えないので、テストは「ない」を
+  存在しないパスで表す)で、日本語と空白のあるユーザーフォルダーでも、拡張の追加、外した拡張が戻らないこと、失敗しても
+  進むこと、アンインストールを確かめる
 - `tests/live_board.py`: テストではない。本物の GitHub の試験用ボードで、カードを 1 枚 PR まで進めて片付ける
   (windows.yml の `live`。ボタンで動かす。[release.md](../release.md#windows-を本物のボードで確かめる))
 - `tests/ci/scope.py`: CI のジョブの最初のステップ。PR が変えたファイル(base との分かれ目から。名前の変更は前と後の両方)が

@@ -624,7 +624,12 @@ Mac のかんたんセットアップ(`kiro/install.sh`。チャットで「セ�
 また、新しく作る `config.ini` には `[merge] queue = on` が入ります(承認ボタンは `task merge` を動かすので、要ります)。
 今ある `config.ini` は変えません。
 
-それ以外(`task update` を直接使う clone、Windows)は、初めの 1 回だけ手で入れます。Node も作り直しも要りません。
+Windows のかんたんセットアップ(`windows\install.ps1`)も、同じ `task _kiro-extension --install-missing` を呼び、
+同じ記録(`installed.kiro-extension`)を残します。アンインストール(`windows\uninstall.ps1`)と診断(`windows\doctor.ps1`)も
+Mac と同じ動きです。Windows の Kiro の CLI は `PATH` の `kiro`、なければ `%LOCALAPPDATA%\Programs\Kiro\bin\kiro.cmd`
+を探します(後者は実機では未確認です。[windows.md の手順 10 の 15](windows.md#10-実機で確かめること要確認事項))。
+
+それ以外(`task update` を直接使う clone)は、初めの 1 回だけ手で入れます。Node も作り直しも要りません。
 
 1. [リリースの一覧](https://github.com/jyoka/task-hub/releases)で、いま使っている版(`task --version`)のリリースを開き、
    下の Assets から `task-hub-board-<版>.vsix` をダウンロードします。ターミナルなら

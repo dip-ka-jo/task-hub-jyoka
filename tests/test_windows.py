@@ -537,6 +537,7 @@ class InstallBoardTest(unittest.TestCase):
         for line in ("project = alice/1", "issues = alice/tasks", "agent = kiro", "kiro = kiro-cli whoami"):
             self.assertIn(line, config)
         self.assertNotIn("[ide]", config)  # `kiro {path}` is the Mac's
+        self.assertIn("[merge]\nqueue = on\n", config)  # the board extension's approve button runs `task merge`
 
         r = self.helper("board", "7. ボード", "alice", self.work)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -561,6 +562,30 @@ def exe_bytes(script):
         write_exe(Path(d) / "x.exe", script)
         return (Path(d) / "x.exe").read_bytes()
 
+
+FAKE_KIRO_IDE_EXE = r'''
+import json, os, re, sys
+state = @STATE@  # {"installed": "0.6.0" or null, "refuse": "why" to fail an install}; every call is noted under "calls"
+s = json.load(open(state))
+a = sys.argv[1:]
+s.setdefault("calls", []).append(a)
+code = 0
+if a[:1] == ["--list-extensions"]:
+    print("ms-python.python@2026.1.0")
+    if s.get("installed"):
+        print(f"jyoka.task-hub-board@{s['installed']}")
+elif a[:1] == ["--install-extension"]:
+    if s.get("refuse"):
+        print(s["refuse"], file=sys.stderr)
+        code = 1
+    else:
+        s["installed"] = re.search(r"task-hub-board-(.+)\.vsix$", a[1])[1]
+        s["vsix"] = open(a[1]).read()
+elif a[:1] == ["--uninstall-extension"]:
+    s["installed"] = None
+json.dump(s, open(state, "w"))
+sys.exit(code)
+'''
 
 FAKE_UV = r'''
 import json, os, sys
@@ -639,7 +664,8 @@ class SetupTest(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         root = self.root = Path(self.tmp.name)
         # a Japanese name; with a letter no code page has, for the test of what a shortcut (.lnk) keeps
-        self.home = root / ("ユーザー\U0001f600" if self._testMethodName.endswith("_no_code_page_has") else "ユーザー")
+        self.home = root / ("ユーザー\U0001f600" if self._testMethodName.endswith("_no_code_page_has") else
+                            "ユーザー 名" if self._testMethodName.endswith("_a_space") else "ユーザー")
         self.home.mkdir()
         self.uv_log, self.windows = root / "uv.log", root / "windows.log"
         self.kiro_logged_in = root / "kiro-logged-in"
@@ -708,7 +734,7 @@ class SetupTest(unittest.TestCase):
                     "TASK_INSTALL_PROGRAM_FILES": str(self.program_files),
                     "TASK_INSTALL_OPEN_WINDOW": str(root / "open-window.exe"),
                     "TASK_INSTALL_USER_ENV": self.reg + r"\user", "TASK_INSTALL_MACHINE_ENV": self.reg + r"\machine",
-                    "TASK_TEST_UV_LOG": str(self.uv_log), "TASK_TEST_GH_DB": str(self.db), "TASK_TEST_IDE_CLIS": "",
+                    "TASK_TEST_UV_LOG": str(self.uv_log), "TASK_TEST_GH_DB": str(self.db), "TASK_TEST_IDE_CLIS": str(root / "no-ide"),  # no Kiro (an empty value is no variable to PowerShell)
                     "TASK_TEST_KIRO_LOGGED_IN": str(self.kiro_logged_in), "TASK_TEST_WINDOWS": str(self.windows),
                     "PYTHONPATH": str(fakes), "APPDATA": str(self.home / "AppData" / "Roaming"),  # Kiro's settings.json
                     "TASK_INSTALL_AUTOSTART_DIR": str(root / "autostart")}  # not this PC's Task Scheduler or Startup
@@ -790,14 +816,20 @@ class SetupTest(unittest.TestCase):
         self.assertIn(r"9. Kiro との連携: 入れました(~\.kiro\skills\task(ジャンクション)、~\.kiro\skills\chief(ジャンクション)、"
                       r"~\.kiro\steering\task-hub.md(コピー)、~\.kiro\hooks\task-hub-events.json(コピー)、"
                       r"~\.kiro\workflows\task-hub-events.workflow.json(コピー)、"
-                      r"~\AppData\Roaming\Kiro\User\settings.json(Workflows を有効に)。Kiro を再起動すると読み込まれます)", out)
+                      r"~\AppData\Roaming\Kiro\User\settings.json(Workflows を有効に)。Kiro を再起動すると読み込まれます"
+                      "。ボードの拡張: Kiro was not found, so the board extension was not installed; "
+                      "after installing Kiro, install task-hub-board-", out)  # no Kiro on this PC: the hand-install hint
+        self.assertIn("by hand (docs/kiro-ide.md))", out)
         self.assertIn("10. 常駐: 飛ばしました(", out)
         self.assertIn(r"11. Slackトリアージ: 入れました(~\.local\bin\slack-triage.cmd、サインインのたびに起動キーを待つ常駐。"
                       "止めています(slack-triage off)", out)
         self.assertIn("\n診断:\n○ 1. 前提の確認: ", out)
         self.assertNotIn("× ", out)
-        self.assertEqual(out.splitlines()[-2:], ["ここまで終わりました。", "次にすること: Kiro を再起動し(開いているチャットには、"
-                                                 "少なくともウィンドウの再読み込みが要ります)、新しいチャットで /task を試してください"])
+        lines = out.splitlines()
+        self.assertEqual(lines[-3], "ここまで終わりました。")
+        self.assertTrue(lines[-2].startswith("おすすめ: Windows にサインインしている間、task watch を"), lines[-2])  # the watch, in a sentence
+        self.assertEqual(lines[-1], "次にすること: Kiro を再起動し(開いているチャットには、"
+                                    "少なくともウィンドウの再読み込みが要ります)、新しいチャットで /task を試してください")
         lib, bindir, kiro = self.home / ".local/lib", self.home / ".local/bin", self.home / ".kiro"
         for s in ("task", "chief"):  # junctions to the clone
             self.assertEqual(os.path.realpath(kiro / "skills" / s), os.path.realpath(lib / "task-hub/skills" / s))
@@ -835,12 +867,111 @@ class SetupTest(unittest.TestCase):
         for line in ("1. 前提の確認: 済み(", f"2. Python: 済み({sys.executable})", r"3. gh: 済み(~\.local\bin\gh.exe)",
                      r"4. kiro-cli: 済み(~\.local\lib\kiro-cli\kiro-cli.exe)", "5. GitHub のログイン: 済み(alice)",
                      "5. kiro-cli のログイン: 済み", r"6. task-hub 本体: 済み(~\.local\lib\task-hub(", "7. ボード: 済み(",
-                     "8. 設定: 済み(", "9. Kiro との連携: 済み(スキル、steering、フック、ワークフロー、Workflows の設定)",
+                     "8. 設定: 済み(", "9. Kiro との連携: 済み(スキル、steering、フック、ワークフロー、Workflows の設定。ボードの拡張: Kiro was not found",
                      "すべて済みです。変えたものはありません。",
                      "11. Slackトリアージ: 済み(止めています", "次にすること: Kiro の新しいチャットで /task を試してください"):
             self.assertIn(line, out)
         self.assertEqual(self.srv.log, ["/", "/"])  # only "does GitHub answer", the installer's and the diagnosis'
         self.assertEqual(self.manifest(), m)
+
+    def kiro_ide(self, installed=None, refuse=None):
+        """A fake Kiro IDE CLI (kiro.exe; its state in kiro.json beside it), found through TASK_TEST_IDE_CLIS."""
+        ide = self.root / "ide" / "bin" / "kiro.exe"
+        ide.parent.mkdir(parents=True, exist_ok=True)
+        write_exe(ide, FAKE_KIRO_IDE_EXE.replace("@STATE@", repr(str(ide.parent / "kiro.json"))))
+        (ide.parent / "kiro.json").write_text(json.dumps({"installed": installed, "refuse": refuse}))
+        self.env["TASK_TEST_IDE_CLIS"] = str(ide)
+        return ide
+
+    def ide_state(self):
+        return json.loads((self.root / "ide/bin/kiro.json").read_text())
+
+    def edit_ide(self, **changes):
+        self.root.joinpath("ide/bin/kiro.json").write_text(json.dumps({**self.ide_state(), **changes}))
+
+    def put_vsix(self):
+        """The release of this checkout's version carries the extension; returns the version."""
+        version = subprocess.run([sys.executable, str(BIN), "--version"], capture_output=True, text=True,
+                                 check=True).stdout.strip()
+        db = json.loads(self.db.read_text())
+        db["release_assets"] = {f"v{version}": {f"task-hub-board-{version}.vsix": "the extension"}}
+        self.db.write_text(json.dumps(db))
+        return version
+
+    def stage9(self, out):
+        return next(line for line in out.splitlines() if line.startswith("9. "))
+
+    def test_the_easy_setup_puts_the_board_extension_in_kiro_that_has_none_and_not_back_after_removal_with_a_space(self):
+        # the user folder is "ユーザー 名": Japanese and a space
+        self.ready()
+        version = self.put_vsix()
+        ide = self.kiro_ide()
+        out = self.install()
+        self.assertIn(f"ボードの拡張: {version} installed in {ide}; reload the window", self.stage9(out))
+        self.assertEqual(self.ide_state()["installed"], version)
+        self.assertEqual(self.ide_state()["vsix"], "the extension")
+        self.assertEqual(self.manifest()["installed"]["kiro-extension"], f"jyoka.task-hub-board@v{version}")
+        # a new config.ini lets the approve button work: `task merge` needs the queue on
+        config = (self.home / ".config/task-hub/config.ini").read_text(encoding="utf-8")
+        self.assertRegex(config, r"(?m)^\[merge\]\s*\nqueue = on$")
+        self.assertIn(f"ボードの拡張: 入っています({version})", self.doctor())
+        self.assertNotIn("ボードの拡張", self.stage9(self.install()))  # the same version: not again
+        self.assertEqual(len(json.loads(self.db.read_text())["downloads"]), 1)
+        self.edit_ide(installed=None)  # the person takes it out: it stays out
+        self.assertNotIn("ボードの拡張", self.stage9(self.install()))
+        self.assertIsNone(self.ide_state()["installed"])
+        self.assertEqual(len(json.loads(self.db.read_text())["downloads"]), 1)
+        self.assertIn("入っていません", self.doctor())
+
+    def test_the_extension_failing_never_stops_the_setup_and_says_why(self):
+        self.ready()
+        version = self.put_vsix()
+        self.kiro_ide(refuse="Extension is disabled by policy")
+        out = self.install()  # the setup goes on to the end
+        line = self.stage9(out)
+        self.assertIn("could not install it in", line)
+        self.assertIn("Extension is disabled by policy", line)
+        self.assertIn(f"install task-hub-board-{version}.vsix from https://github.com/", line)
+        self.assertNotIn("kiro-extension", self.manifest()["installed"])  # not installed: no record
+        self.assertEqual(out.splitlines()[-1], "次にすること: Kiro を再起動し(開いているチャットには、少なくともウィンドウの再読み込みが"
+                                              "要ります)、新しいチャットで /task を試してください")
+        self.env["TASK_TEST_IDE_CLIS"] = str(self.root / "no-such-kiro")  # no Kiro CLI at all
+        self.assertIn("Kiro was not found, so the board extension was not installed", self.stage9(self.install()))
+
+    def test_an_existing_config_keeps_its_merge_setting_and_the_extension_is_removed_only_with_a_record(self):
+        self.ready()
+        config = self.home / ".config/task-hub/config.ini"
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text("[runner]\nagent = kiro\n", encoding="utf-8")
+        self.install()
+        text = config.read_text(encoding="utf-8")
+        self.assertNotIn("[merge]", text)  # the queue is turned on only in a file made now
+        self.assertIn("[runner]\nagent = kiro\n", text)
+        # an extension that was there before the installer: made newer, but not recorded, so not removed at uninstall
+        self.kiro_ide(installed="0.0.1")
+        self.put_vsix()
+        self.install()
+        self.assertNotIn("kiro-extension", self.manifest()["installed"])
+        self.uninstall("-Yes")
+        self.assertNotIn("--uninstall-extension", json.dumps(self.ide_state()["calls"]))
+
+    def test_uninstall_removes_the_extension_the_installer_put_in_kiro(self):
+        self.ready()
+        self.put_vsix()
+        self.kiro_ide()
+        self.install()
+        self.assertIn("Kiro のボードの拡張", self.uninstall())  # the list only
+        self.assertIsNotNone(self.ide_state()["installed"])
+        self.uninstall("-Yes")
+        self.assertIsNone(self.ide_state()["installed"])
+        self.assertIn(["--uninstall-extension", "jyoka.task-hub-board"], self.ide_state()["calls"])
+
+    def test_the_setup_suggests_the_watch_in_a_sentence_and_does_not_install_it(self):
+        self.ready()
+        out = self.install()
+        self.assertIn("おすすめ: Windows にサインインしている間、task watch を動かし続けておくと", out)
+        self.assertIn("-Watch を実行してください。", out)
+        self.assertNotIn("watch", self.manifest()["installed"])
 
     def test_a_python_uv_already_had_is_used_and_left_at_uninstall(self):
         # uv's own 3.12, which is not python on PATH: uninstall.ps1 must not remove it, and with it the virtualenvs
