@@ -13,7 +13,7 @@ GitHub 側の準備(タスク用リポジトリ、Project の Status と欄)と�
 
 | 部品 | 役割 |
 |---|---|
-| `kiro/steering/task-hub.md` | `/task` と `/chief` を頼まれたときだけ使う、という約束(steering) |
+| `kiro/steering/task-hub.md` | `/task` と `/chief` を頼まれたときだけ使う、という約束(steering)。あわせて、普通の話し言葉(「〜をタスクにして」「#12 を始めて」「今どうなってる?」)で頼む、始める、様子を聞く決まりと、承認などはボタンか `/chief` へ案内する決まり |
 | `kiro/hooks/task-hub-events.json` と `kiro/task-events-since` | 話しかけたときに、前回からの出来事をチャットの文脈に足すフック |
 | `kiro/workflows/task-hub-events.workflow.json` と `kiro/task-events-watch` | 話しかけていないときに出来事を待ち、`/chief` のチャットに届けるワークフロー |
 | `kiro/board-extension/` | ボードをサイドバーとステータスバーに出し、カードの Goal、変更、ログを読み取り専用のタブで開く拡張。要対応のカードは判断の画面で承認、差し戻し、メモ、もう一度、完了にするができ、ボードの行から始める、取り消すができる(VSIX。VS Code でも動く。インストーラは入れません。[10 章](#10-ボードをサイドバーとステータスバーに出す拡張)) |
