@@ -147,6 +147,9 @@ AGENT_NEVER_RAN = ("start", "setup", "balance")  # a run's blocked_by when its a
 # how long one [balance] check may take before the run is Blocked without starting the agent
 BALANCE_SECONDS = int(os.environ.get("TASK_BALANCE_SECONDS") or 60)  # tests: a hanging check fails in a second
 # how long a herdr pane gets to begin the run, twice (the second time after one more Enter)
+# the longest one call of gh, or of git to GitHub, may take before it is stopped and reported as an error: a
+# connection lost while the machine slept leaves them waiting for good (tests: a few seconds)
+NET_SECONDS = float(os.environ.get("TASK_NET_SECONDS") or 120)
 HERDR_START_SECONDS = float(os.environ.get("TASK_HERDR_START_SECONDS") or 8)  # tests: a dead pane fails in seconds
 CLAUDE_P = ("env CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 BASH_DEFAULT_TIMEOUT_MS=1800000 BASH_MAX_TIMEOUT_MS=1800000"
             " claude -p --dangerously-skip-permissions --output-format stream-json --verbose")
@@ -314,8 +317,56 @@ def home(p):
     return str(p).replace(str(Path.home()), "~")
 
 
-def run(*cmd, cwd=None, check=False):
-    r = subprocess.run([str(c) for c in cmd], cwd=cwd, capture_output=True)
+class NetTimeout(RuntimeError):
+    """A gh or git call to GitHub that got no answer in NET_SECONDS. Its write may have reached GitHub all the same:
+    a caller that would block a card for an error must leave the card as it is, and the next check reads the state."""
+
+
+def call_name(cmd):
+    """Which call this was, for an error: the program and its subcommand, never an argument that could hold a token
+    or a body (`gh api` keeps its endpoint without the query string)."""
+    argv = [str(c) for c in cmd]
+    if argv[0] == "git" and argv[1:2] == ["-C"]:
+        argv = [argv[0], *argv[3:]]
+    elif argv[:2] == ["sudo", "-n"] and "--" in argv:  # [sandbox]: the agent's user runs it
+        return call_name(argv[argv.index("--") + 1:])
+    name = [Path(argv[0]).name]
+    for a in argv[1:3]:
+        if a.startswith("-") or "=" in a.split("?")[0] or a.startswith("query"):
+            break
+        name.append(a.split("?")[0])
+    return " ".join(name)
+
+
+def kill_call(proc):
+    """Kill the process and what it started (gh's helpers, git's transports), then let go of its pipes: a child that
+    got away keeps them open, and reading them to the end would wait for it."""
+    with contextlib.suppress(OSError):
+        if WINDOWS:
+            proc.kill()
+        else:
+            os.killpg(proc.pid, signal.SIGKILL)
+    for pipe in (proc.stdout, proc.stderr):
+        with contextlib.suppress(OSError, ValueError):
+            pipe.close()
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        proc.wait(timeout=5)
+
+
+def run(*cmd, cwd=None, check=False, timeout=None):
+    """timeout: seconds; past it the call and its children are stopped and it raises RuntimeError. The write it
+    was making may have reached the other side all the same: callers read the state again, never repeat it at once."""
+    argv = [str(c) for c in cmd]
+    if timeout is None:
+        r = subprocess.run(argv, cwd=cwd, capture_output=True)
+    else:
+        proc = subprocess.Popen(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **AGENT_GROUP)
+        try:
+            out_, err_ = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            kill_call(proc)
+            raise NetTimeout(f"{call_name(cmd)} timed out after {timeout:g}s") from None
+        r = subprocess.CompletedProcess(argv, proc.returncode, out_, err_)
     # not text=True: its universal newlines split a line git redraws with \r, which git_said keeps whole
     r.stdout, r.stderr = (b.decode(errors="replace").replace("\r\n", "\n") for b in (r.stdout, r.stderr))
     if check and r.returncode != 0:
@@ -1019,13 +1070,24 @@ def as_agent(argv, cwd="/", keep=()):
             *([f"--preserve-env={','.join(keep)}"] if keep else []), "--", *map(str, argv)]
 
 
+GIT_NETWORK = ("fetch", "push", "ls-remote", "pull", "clone")
+
+
+def git_wait(args):
+    """How long a git call may take: the ones that talk to GitHub get NET_SECONDS (a clone, 5 times that), the
+    local ones no limit."""
+    sub = next((a for a in map(str, args) if not a.startswith("-")), "")
+    return NET_SECONDS * (5 if sub == "clone" else 1) if sub in GIT_NETWORK else None
+
+
 def git_shared(d, *args, check=False):
     """git on one of task-hub's clones or worktrees. With [sandbox] on, the agent can write those, config and hooks
     included, so git runs as the agent's user: what it set up runs with no more rights than the agent had."""
+    wait = git_wait(args)
     if sandbox_mode() == "off":
         refuse_after_user()
-        return run("git", "-C", d, *args, check=check)
-    return run(*as_agent(["git", "-C", d, *args]), check=check)
+        return run("git", "-C", d, *args, check=check, timeout=wait)
+    return run(*as_agent(["git", "-C", d, *args]), check=check, timeout=wait)
 
 
 def shared_read(path):
@@ -1079,7 +1141,7 @@ BOARD_CHANGES = {("project", "item-edit"), ("project", "item-add"), ("project", 
 
 def gh(*args):
     try:
-        r = run(GH, *args)
+        r = run(GH, *args, timeout=NET_SECONDS)
     except FileNotFoundError:
         raise RuntimeError(f"gh not found ({GH})") from None
     finally:  # every board change goes through here; stamped even on a failure, which may have changed it anyway
@@ -1990,16 +2052,16 @@ def ensure_clone(repo):
         if sandbox_mode() != "off":  # the agent's user makes it, and signs in with its own gh (docs/sandbox.md)
             run(*as_agent(["mkdir", "-p", "--", d.parent]), check=True)
             run(*as_agent(["git", "clone", "-q", url.format(repo=repo) if url else f"https://github.com/{repo}.git",
-                           d], cwd=d.parent), check=True)
+                           d], cwd=d.parent), check=True, timeout=git_wait(["clone"]))
         elif url:
             d.parent.mkdir(parents=True, exist_ok=True)
-            run("git", "clone", "-q", url.format(repo=repo), d, check=True)
+            run("git", "clone", "-q", url.format(repo=repo), d, check=True, timeout=git_wait(["clone"]))
         else:
             d.parent.mkdir(parents=True, exist_ok=True)
             # HTTPS authenticated by gh, set on this clone only: works without SSH keys and
             # leaves the user's global git config alone
             run("git", "clone", "-q", "-c", "credential.helper=", "-c", f"credential.helper=!{GH} auth git-credential",
-                f"https://github.com/{repo}.git", d, check=True)
+                f"https://github.com/{repo}.git", d, check=True, timeout=git_wait(["clone"]))
     if sys.platform == "darwin" and git_shared(d, "config", "--get", "core.precomposeunicode").stdout.strip() != "false":
         # git on macOS reads the names on disk as NFC (git clone sets this): a file the repo tracks under its NFD name
         # then looks untracked, and `add -A` adds it once more under its NFC name. Set on every clone, old ones too
@@ -5709,7 +5771,8 @@ def pr_view(url):
 def pr_checks(url, required):
     """The PR's checks as [{name, bucket, link}] (bucket: pass, fail, pending, skipping or cancel); [] when it has none."""
     try:
-        r = run(GH, "pr", "checks", url, *(["--required"] if required else []), "--json", "name,bucket,link")
+        r = run(GH, "pr", "checks", url, *(["--required"] if required else []), "--json", "name,bucket,link",
+                timeout=NET_SECONDS)
     except FileNotFoundError:
         raise RuntimeError(f"gh not found ({GH})") from None
     if r.stdout.strip():  # it exits 8 while one is pending and 1 when one failed: the JSON says which
@@ -6022,7 +6085,7 @@ def ci_failed(t, e, pr, settings, failed, checks, in_time):
         return f"waiting for {', '.join(pending)} before running the failed checks again"
     for run_id in ids:
         try:
-            r = run(GH, "run", "rerun", run_id, "--failed", "--repo", e["repo"])
+            r = run(GH, "run", "rerun", run_id, "--failed", "--repo", e["repo"], timeout=NET_SECONDS)
         except FileNotFoundError:
             raise RuntimeError(f"gh not found ({GH})") from None
         if r.returncode != 0:  # no permission, a run too old: blocked, as without rerun
@@ -6046,9 +6109,11 @@ def failed_tests(repo, failed):
         if not (m := ACTIONS_JOB.match(c.get("link") or "")):
             continue
         try:
-            r = run(GH, "api", f"repos/{repo}/actions/jobs/{m[1]}/logs")
+            r = run(GH, "api", f"repos/{repo}/actions/jobs/{m[1]}/logs", timeout=NET_SECONDS)
         except FileNotFoundError:
             break
+        except RuntimeError:  # no answer: the rerun goes on without the names
+            continue
         if r.returncode == 0:
             names += test_names(r.stdout)
     return list(dict.fromkeys(names))[:FAILED_TESTS_KEPT]
@@ -6305,7 +6370,7 @@ def push_revert(repo_dir, base, sha, branch):
         if r.returncode != 0:
             run("git", "-C", wt, "revert", "--abort")
             return f"git revert -m 1 {sha[:12]} failed: {git_said(r)}"
-        r = run("git", "-C", wt, "push", "-q", "origin", f"HEAD:refs/heads/{branch}")  # a new branch, never the base
+        r = run("git", "-C", wt, "push", "-q", "origin", f"HEAD:refs/heads/{branch}", timeout=NET_SECONDS)  # a new branch, never the base
         return "" if r.returncode == 0 else f"pushing {branch} failed: {git_said(r)}"
     finally:
         run("git", "-C", repo_dir, "worktree", "remove", "--force", wt)
@@ -6596,6 +6661,9 @@ def sync(started_here=False):
             # still holding the lock: no other start sees the card Ready in between. OSError and ValueError too (a
             # file in the way, a read-only copy): the card is blocked with why, instead of ending a watch that would
             # fail on it again after every restart, and start no other card
+            except NetTimeout as e:  # no answer, not a refusal: the card may have moved already; the next check reads it
+                lines.append(f"error: task {t['id']} not started, no answer from GitHub: {e}")
+                continue
             except (RuntimeError, OSError, ValueError) as e:
                 record_run({"id": t["id"], "title": t["title"], "repo": t.get("repo", ""),
                             "agent": t.get("agent", ""), "started": now(), "finished": now(), "seconds": 0,

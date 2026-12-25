@@ -1088,11 +1088,39 @@ GraphQL は 1 時間 5000 ポイント、REST は 1 時間 5000 回です(アカ
 使った量はこの出力からは読まず、今までどおり `agent_usage` が手元の記録から読みます(kiro の stream-json の実行も、
 v2 のセッションのファイルに残ることを 2.28.0 で確かめた)。
 
+### 返事のない呼び出しの時間制限(`NET_SECONDS`)
+
+GitHub と話す呼び出しは `run(..., timeout=)` で時間を区切ります。スリープと復帰のあとで接続が消えると、`gh` は返事を
+待ち続け、`task watch` は生きたまま止まって、launchd も再起動しないためです。`run()` 全体には付けません(`[setup]`、
+エージェント、レビュアーは長くかかってよい)。
+
+- 秒数は `NET_SECONDS`(既定 120。テストは `TASK_NET_SECONDS` で短くする)。CI のログの取得や大きな push のような
+  長い正常な呼び出しを切らず、止まった watch が 1 回の確認で戻ってくる長さにした。`git clone` だけは 5 倍(`git_wait`)
+- 時間切れは、子と、その子が起こしたプロセスをまとめて止め(`kill_call`。`start_new_session` の組、Windows は子だけ)、
+  出力の管を閉じ、`NetTimeout`(`RuntimeError`)を出します。孫が出力を開いたままでも待ちません
+- エラーの文は `gh api repos/<repo>/pulls timed out after 120s` の形です。呼び出しの名前(プログラムとサブコマンド、
+  `gh api` は `?` の前まで)と秒数だけで、`-f` や `-F` の値、トークン、本文は出ません(`call_name`)
+- `watch` は `RuntimeError` として受け、1 行の `error: ...` を出して次の回に進みます
+- 書き込みは済んでいるかもしれないので、すぐにやり直しません。`gh()` の `finally` は時間切れでも `board-cache.stale` を
+  書くので、次の回はボードを読み直します。開始の中の時間切れ(`NetTimeout`)はカードを Blocked にしません。
+  Status が動いていても、2 分の猶予(`alive`)のあとは、いつもの止まった実行の扱い(1 回の再開、なければ Blocked)になります
+
+| 時間制限を付けた | 付けない | 理由 |
+|---|---|---|
+| `gh()` を通るすべて(`gh_json`、`graphql`、Issue、PR、Project の読み書き) | | 同期、マージキュー、トリガーの GitHub はここを通る |
+| `gh pr checks`、`gh run rerun`、ジョブのログの取得(`pr_checks`、`merge_rerun`、`failed_tests`) | | `run(GH, ...)` で直接動かす。ログの取得は時間切れなら名前なしで進む |
+| `git_shared` の `fetch`、`push`、`ls-remote`、`pull`、`ensure_clone` と `revert` の `push` | | 同期とマージキューから動く |
+| `git clone`(5 倍) | | 初めての大きなリポジトリで長くかかってよい |
+| | ローカルの `git`(`status`、`add`、`commit`、`merge`、`worktree` など) | ネットワークを使わない |
+| | `[setup]`、エージェント、reviewer、replanner、Goldfish、`[balance]`(60 秒の制限が別にある) | 長くかかってよい。固まりは Watchdog が見る |
+| | `task update` の `ls-remote`、`fetch`、`gh release download` | 時間制限が別にある |
+
 ## 8. 失敗の扱い
 
 | 失敗 | 扱い |
 |---|---|
 | GitHub の失敗(同期の中) | その回の `github_errors` に出し、次の回にまた試す。watch は止めない |
+| GitHub の呼び出しが `NET_SECONDS` 返事をしない | 子を止めて `NetTimeout`(`RuntimeError`)にする。同期の中なら上の行と同じ。開始の中ならカードを Blocked にしない。書き込みはすぐやり直さない(上の「時間制限」) |
 | GitHub の失敗(実行の終わり) | レポートを worktree に残し、次の同期が止まった実行として Blocked にする(段階が空なので再開しない) |
 | 開始の失敗 | カードを Blocked にし、理由をコメントする。herdr のペインが 2 回とも実行を始めなかったときは「the run did not start in herdr ...」。`[sandbox]` が使えない、Goal の Rules に知らない語がある、Goal の Budget に読めない行(`paid api` か `有料 API` を含む行、数字と単位を含む行、`Budget` か `予算` で始まる見出し、Budget の外の `paid api:` の行を含む)がある、`paid api:` の `[balance]` がない、もここ(エージェントは起動しない) |
 | 残高が足りない(`[balance]` が 0 以外、60 秒で終わらない) | エージェントを起動せずに Blocked(`blocked_by: balance`)。理由はコマンドの出力の最後の行。replanner は動かさない |
@@ -1197,6 +1225,9 @@ v2 のセッションのファイルに残ることを 2.28.0 で確かめた)�
     Linux と Windows の `add -A` は足す前と同じ
 30. `[runner] fallback` を書かなければ、開始は足す前と同じ。書いても、カードのエージェントの `[check]` が通れば
     代わりは使わない。代わりで始めても、カードの Agent 欄は変えない
+31. 返事のない `gh` や、GitHub へつなぐ `git` は `NET_SECONDS` で止まり、子も孫も残らず、`task watch` は 1 行の `error:` を出して次の回に進む。
+    時間切れの書き込みはすぐやり直さず、カードを Blocked にも二重に始めもしない(`test_watch_goes_on_when_gh_never_answers`、
+    `test_a_write_that_timed_out_is_not_done_twice`)
 
 ## 10. テストの仕組み
 

@@ -1757,6 +1757,76 @@ class TaskTest(unittest.TestCase):
         self.assertIn("started[1]", out)
         self.assertEqual(self.wait(tid), "In review")
 
+    # --- a gh that never answers (a sleep and wake of the machine leaves a connection that is gone) ---
+
+    def hanging_gh(self, match, after=False, skip=0):
+        """Make gh hang for the call whose arguments contain `match` (the first, or after `skip` earlier ones): it
+        leaves a child holding gh's output open, and writes both pids to hang-pids.txt. Only that one call hangs.
+        after: the fake GitHub does the call first, then no answer comes."""
+        real = self.root / "gh"
+        wrapper = self.root / "hanggh"
+        hits, pids = self.root / "hang-hits.txt", self.root / "hang-pids.txt"
+        wrapper.write_text(f"""#!/usr/bin/env python3
+import os, subprocess, sys, time
+real = {str(real)!r}
+if {match!r} in " ".join(sys.argv[1:]):
+    with open({str(hits)!r}, "a") as f:
+        f.write("x")
+    if open({str(hits)!r}).read() == "x" * {skip + 1}:
+        if {after!r}:
+            subprocess.run([real, *sys.argv[1:]], stdout=subprocess.DEVNULL)
+        child = subprocess.Popen(["sleep", "300"])  # inherits the output pipes
+        with open({str(pids)!r}, "a") as f:
+            f.write(f"{{os.getpid()}} {{child.pid}}\\n")
+        time.sleep(300)
+os.execv(real, [real, *sys.argv[1:]])
+""")
+        wrapper.chmod(0o755)
+        self.env["TASK_GH"] = str(wrapper)
+        self.env["TASK_NET_SECONDS"] = "2"
+
+    def hung_pids(self):
+        f = self.root / "hang-pids.txt"
+        return [int(p) for line in f.read_text().split("\n") for p in line.split()] if f.exists() else []
+
+    def test_watch_goes_on_when_gh_never_answers(self):
+        tid = self.new()
+        self.move(tid, "Ready")
+        self.hanging_gh("items(first: 100", skip=1)  # the cards query of the check; the first is the start-up archive check
+        self.env["TASK_WATCH_ONCE"] = "1"
+        began = time.time()
+        r = subprocess.run([str(BIN), "watch"], env=self.env, capture_output=True, text=True, timeout=60,
+                           stdin=subprocess.DEVNULL)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertLess(time.time() - began, 40)
+        errors = [line for line in r.stdout.splitlines() if line.startswith("error:")]
+        self.assertEqual(len(errors), 1, r.stdout)
+        self.assertRegex(errors[0], r"gh api graphql timed out after 2s")
+        self.assertNotIn("query=", r.stdout)
+        pids = self.hung_pids()
+        self.assertTrue(pids)
+        self.wait_for(lambda: all(process_gone(p) for p in pids), what=lambda: f"hung gh {pids} to be gone")
+        self.assertEqual(self.status(tid), "Ready")  # nothing started, nothing blocked
+
+    def test_a_write_that_timed_out_is_not_done_twice(self):
+        tid = self.new()
+        self.move(tid, "Ready")
+        self.hanging_gh("item-edit", after=True)  # the move to In progress reaches GitHub, but no answer comes
+        self.env["TASK_WATCH_ONCE"] = "1"
+        r = subprocess.run([str(BIN), "watch"], env=self.env, capture_output=True, text=True, timeout=60,
+                           stdin=subprocess.DEVNULL)
+        self.assertIn("timed out after 2s", r.stdout)
+        self.assertEqual(self.status(tid), "In progress")  # it did reach GitHub
+        self.assertTrue((self.root / ".local/state/task-hub/board-cache.stale").exists())  # the cache knows it may be stale
+        pids = self.hung_pids()
+        self.wait_for(lambda: all(process_gone(p) for p in pids), what=lambda: f"hung gh {pids} to be gone")
+        self.assertEqual(len(self.hung_pids()), 2)  # one call, one retry never made
+        self.env["TASK_GH"] = str(self.root / "gh")  # GitHub answers again
+        out = self.task("watch")
+        self.assertNotIn("started[", out)  # not started a second time
+        self.assertEqual(self.status(tid), "In progress")  # and not blocked for the lost answer: the run record's
+        self.assertEqual(len(self.agent_calls()), 0)  # two minutes of grace, then a resume or a Blocked with its own why
+
     # --- choosing ---
 
     def test_start_without_id_takes_the_only_candidate(self):
