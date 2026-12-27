@@ -178,6 +178,19 @@ archives the oldest Done cards.
 
 ## Commands
 
+In Kiro or Claude Code, just say it in the chat ("make this a task", "start #12"). In the terminal, know these five first:
+
+| Command | When to use it |
+|---|---|
+| `task list` | See what is running and what needs you |
+| `task show <id>` | Read a task and its report before you decide |
+| `task start <id>` | Approve a Backlog card, or run a Blocked card again |
+| `task merge <id>` | Approve a finished PR (only with `[merge] queue = on`, off by default) |
+| `task send-back <id> "text"` | Ask for changes: say what to fix, and the card runs again |
+
+<details>
+<summary>All commands</summary>
+
 | Command | What it does |
 |---|---|
 | `task` | Syncs with the board, starts Ready cards, and shows what needs you |
@@ -202,7 +215,9 @@ archives the oldest Done cards.
 | `task update` | Updates task-hub to the newest release |
 | `task feedback [--feature]` | Opens the bug report or feature request form |
 
-`task help` and `--help` on each command show all the flags.
+</details>
+
+`task help` shows these five, `task help --all` shows every command, and `task <command> --help` shows one command's flags.
 
 ## Documentation
 

@@ -9758,6 +9758,22 @@ COMMANDS = {
     "_home": (cmd_home, [], {}, "task  # sync with the board, start Ready tasks, show what needs you"),
 }
 
+# `task help`: the only commands a person needs at first, without flags; `task help --all` prints all of COMMANDS.
+# At most 15 lines of 80 columns
+SHORT_HELP = """\
+In Kiro or Claude Code, just say it in the chat, for example:
+  "make this a task", "start #12", "what needs me?"
+
+commands to know first:
+  task list            # see what is running and what needs you
+  task show <id>       # read a task and its report before you decide
+  task start <id>      # approve a Backlog task, or run a Blocked one again
+  task merge <id>      # approve a finished PR (only with [merge] queue = on)
+  task send-back <id>  # ask for changes: say what to fix, and it runs again
+
+every command: task help --all
+one command's flags: task <command> --help"""
+
 
 def main(argv):
     if argv in (["-v"], ["-V"], ["--version"]):
@@ -9766,12 +9782,17 @@ def main(argv):
     if not argv:
         argv = ["_home"]
     if argv[0] in ("-h", "--help", "help"):
+        if "--all" not in argv[1:]:
+            out(SHORT_HELP)
+            return
         out("commands:", "  task  # sync with the board, start Ready tasks, show what needs you",
             *("  " + c[3] for n, c in COMMANDS.items() if not n.startswith("_")))
         return
     name, rest = argv[0], argv[1:]
     if name not in COMMANDS:
-        fail(f"unknown command {name!r}", "commands: " + ", ".join(n for n in COMMANDS if not n.startswith("_")), 2)
+        # "unknown command" and "commands: " stay: windows/install.ps1 and doctor.ps1 tell an older task-hub by them
+        fail(f"unknown command {name!r}", "run `task help`; commands: " +
+             ", ".join(n for n in COMMANDS if not n.startswith("_")), 2)
     handler, positional, flags, usage = COMMANDS[name]
     if "--help" in rest:
         out(f"usage: {usage}")

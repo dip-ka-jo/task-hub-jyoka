@@ -4189,7 +4189,7 @@ os.execv(real, [real, *sys.argv[1:]])
         self.assertEqual(rest, self.task("list"))
         self.assertNotIn("\033", out)
         self.assertIn("task list [--watch]", self.task("list", "--help"))
-        self.assertIn("task list [--watch]", self.task("--help"))
+        self.assertIn("task list [--watch]", self.task("--help", "--all"))
 
     def watch_in_terminal(self):
         """`task list --watch` once with its stdout on a pseudo-terminal, as in a herdr or tmux pane."""
@@ -10280,7 +10280,7 @@ os.execv(real, [real, *sys.argv[1:]])
         self.assertEqual(self.hub(lib, "_kiro-extension", env={"TASK_TEST_IDE_CLIS": f"{code}{os.pathsep}"
                                                                f"{self.root / 'no-such-ide'}"}), "")
         self.assertNotIn("downloads", self.gh())
-        self.assertNotIn("_kiro-extension", self.hub(lib, "--help"))  # internal
+        self.assertNotIn("_kiro-extension", self.hub(lib, "help", "--all"))  # internal
 
     def assert_update_stops(self, lib, why):
         head = self.lib_git(lib, "rev-parse", "HEAD")
@@ -10791,16 +10791,19 @@ os.execv(real, [real, *sys.argv[1:]])
                           "move-to-top": 1})
 
     def test_readme_lists_every_command(self):
-        """CONTRIBUTING.md: a new command gets a row in both READMEs' command tables in the same PR."""
-        help_ = self.task("help")
-        commands = sorted(set(re.findall(r"^  task (\w+)", help_, re.M)))
+        """CONTRIBUTING.md: a new command gets a row in both READMEs' folded command table in the same PR; the table
+        above it has the commands of `task help`."""
+        commands = re.findall(r"^  task ([\w-]+)", self.task("help", "--all"), re.M)
+        first = re.findall(r"^  task ([\w-]+)", self.task("help"), re.M)
         self.assertIn("list", commands)
         for name, heading in (("README.md", "## Commands"), ("README.ja.md", "## コマンド")):
             with self.subTest(name):
                 readme = (BIN.parent.parent / name).read_text()
-                table = readme.split(heading, 1)[1].split("\n## ", 1)[0]
-                self.assertIn("| `task` |", table)  # bare `task`: sync and start
-                self.assertEqual([c for c in commands if f"| `task {c}" not in table], [])
+                top, folded = readme.split(heading, 1)[1].split("\n## ", 1)[0].split("<details>", 1)
+                rows = r"(?m)^\| `task ([\w-]+)"
+                self.assertEqual(re.findall(rows, top), first)
+                self.assertIn("| `task` |", folded)  # bare `task`: sync and start
+                self.assertEqual(sorted(re.findall(rows, folded.split("</details>", 1)[0])), sorted(commands))
 
     def test_feedback_opens_the_form_on_the_repository_task_runs_from(self):
         self.no_browser()
@@ -10808,7 +10811,40 @@ os.execv(real, [real, *sys.argv[1:]])
         self.feedback_url(out, repo="someone/task-hub")
 
     def test_help_lists_feedback(self):
-        self.assertIn("task feedback [--feature]", self.task("help"))
+        self.assertIn("task feedback [--feature]", self.task("help", "--all"))
+
+    def test_help_is_short(self):
+        help_ = self.task("help")
+        for flag in ("-h", "--help"):
+            self.assertEqual(self.task(flag), help_)
+        self.assertEqual(re.findall(r"^  task ([\w-]+)", help_, re.M), ["list", "show", "start", "merge", "send-back"])
+        lines = help_.splitlines()
+        self.assertLessEqual(len(lines), 15)
+        self.assertLessEqual(max(map(len, lines)), 80)
+        self.assertIn("chat", lines[0])
+        self.assertIn("[merge] queue = on", help_)
+        self.assertIn("task help --all", help_)
+        self.assertIn("task <command> --help", help_)
+
+    def test_help_all_lists_every_public_command(self):
+        """Read from COMMANDS itself, so a command `task help --all` leaves out fails here."""
+        spec = importlib.util.spec_from_file_location("task_hub_help", BIN.parent / "task_hub.py")
+        hub = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(hub)
+        help_ = self.task("help", "--all")
+        for flag in ("-h", "--help"):
+            self.assertEqual(self.task(flag, "--all"), help_)
+        self.assertEqual(help_.splitlines()[:2],
+                         ["commands:", "  task  # sync with the board, start Ready tasks, show what needs you"])
+        self.assertEqual(help_.splitlines()[2:],
+                         ["  " + c[3] for name, c in hub.COMMANDS.items() if not name.startswith("_")])
+        self.assertEqual(re.findall(r"^  task ([\w-]+)", help_, re.M),
+                         [name for name in hub.COMMANDS if not name.startswith("_")])
+
+    def test_an_unknown_command_points_to_help(self):
+        out = self.task("shwo", code=2)
+        self.assertIn("error: unknown command 'shwo'", out)  # windows/install.ps1 and doctor.ps1 look for these words
+        self.assertRegex(out, r"(?m)^help: run `task help`; commands: start, ")
 
 
     # --- triggers (docs/triggers.md) ---

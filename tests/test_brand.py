@@ -249,7 +249,7 @@ class BrandTest(unittest.TestCase):
     def test_the_readmes_stay_short(self):
         for name in READMES:
             with self.subTest(name):
-                prose = re.sub(r"(?s)<(picture|table)>.*?</\1>", "", readme(name))
+                prose = re.sub(r"(?s)<(picture|table|details)>.*?</\1>", "", readme(name))
                 self.assertLessEqual(len(prose.splitlines()), MOST_LINES)
 
 
