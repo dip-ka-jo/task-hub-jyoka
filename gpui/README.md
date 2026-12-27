@@ -16,7 +16,8 @@ Linux needs Vulkan (Wayland or X11). Linux has been tried in full; macOS only as
 window. For macOS and Windows see [below](#macos-and-windows).
 The window shows the board, the selected card's details and the latest events,
 and redraws within a second when task-hub changes the local files. The details leave out the rows without a value
-(agent, base, worktree, PR, started, waits for); the status and repo always show.
+(agent, base, worktree, PR, started, waits for); the status and repo always show. EVENTS lists the latest 50 (or the
+latest 50 of one card, with f) with how long ago each was; hold the mouse over that for the exact time, in UTC.
 
 | Key | Does |
 |---|---|
@@ -24,6 +25,7 @@ and redraws within a second when task-hub changes the local files. The details l
 | Enter | In review, Blocked or wait for merge card: the [decision view](#the-decision-view). Backlog card: the same view, to [approve it](#approving-a-backlog-card). Other cards (Ready, In progress, Done): the same view, to [write a note](#a-note-on-any-card) |
 | i | Read the selected card's Issue as a document (any status; markdown, in a reading column); j k and space scroll it |
 | l | Read the run's log (a virtualized list: a log of any length scrolls the same) |
+| f | EVENTS: only the selected card's events (the title says `EVENTS · #441`), following the selection; again: all of them |
 | b | Open the PR (or the Issue) in the browser |
 | space, PgUp, PgDn, g, G | Page, top, bottom |
 | Esc | Back to the board |

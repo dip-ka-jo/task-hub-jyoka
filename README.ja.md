@@ -124,6 +124,7 @@ agent = claude
 ([詳しく](docs/task-format.md#差し戻しの後のレビューrunner-re_review))。
 文書だけを変えた PR は、Goal と差分だけを読む軽い確かめにします。`light_review = off` なら全部を読むレビューにします
 ([詳しく](docs/task-format.md#docs-だけの変更の軽い確かめrunner-light_review))。
+PR のコメントは、あなたと `[comments] from` に書いた人の分だけがエージェントに渡ります([詳しく](docs/task-format.md#聞く人を決めるcomments))。
 GitHub Project の準備(列と欄)、スキルのインストール、常駐のさせ方は [docs/setup.md](docs/setup.md) にあります。
 
 ## 使い方

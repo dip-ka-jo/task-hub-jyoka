@@ -236,7 +236,7 @@ RUN_KEYS = ["repo", "title", "agent", "base", "branch", "started", "pid", "works
             "research", "stage", "link", "link_project", "agent_pid", "agent_started", "head", "snap", "review_attempt",
             "interrupted", "resumes", "resumed", "resume_stage", "resumed_at", "session", "session_role", "budget",
             "paid_api", "over_budget", "limit_until", "limit_agent", "limit_waits", "resume_why", "comments_since",
-            "undelivered", "drafts"]
+            "undelivered", "drafts", "withheld"]
 # stage: where the run is (docs/design.md); never on GitHub or in EVENTS.
 # link: the team's Issue (`task share`) as launch read it, so finish adds its Closes without asking GitHub again.
 # agent_pid, agent_started: the agent running now (its own process group, agent_process), so what is left of it can be
@@ -259,9 +259,10 @@ RUN_KEYS = ["repo", "title", "agent", "base", "branch", "started", "pid", "works
 # undelivered: files in REPORTS (names, space-separated) with an earlier run's report that never reached the Issue, set
 # aside when this run started; drafts: those with a report of this run, set aside before its agent goes on and writes
 # it again. The run's comments name them (undelivered_line)
+# withheld: whose comments launch did not give this run (human_comments), {login: [links]}; the reports name them
 RUN_FRESH = ("agent_pid", "agent_started", "head", "snap", "review_attempt", "interrupted", "resumes", "resumed",
              "resume_stage", "resumed_at", "session", "session_role", "over_budget", "limit_until", "limit_agent",
-             "limit_waits", "resume_why", "undelivered", "drafts")
+             "limit_waits", "resume_why", "undelivered", "drafts", "withheld")
 MAX_RESUMES = 1  # a run that stops unexpectedly is resumed this often, then Blocked (decision 7); no setting
 RESUME_STAGES = ("preparing", "setup", "agent", "review", "retry", "finishing")  # the stages a run can go on from
 LIMITS = STATE / "limits"  # <agent>.json: until when that agent's usage limit holds back its runs (note_limit)
@@ -961,7 +962,8 @@ def config():
                  "merge": {"queue": "off", "prefix": "off", "checks": "all", "ci_minutes": str(CI_MINUTES),
                            "rerun": str(MERGE_RERUNS)},
                  "ide": {"open": ""}, "notify": {"events": NOTIFY_EVENTS, "ntfy": "", "ntfy_token": ""},
-                 "sandbox": {"mode": "off", "user": ""}, "autopilot": {"repos": ""}, "digest": {"at": ""}})
+                 "sandbox": {"mode": "off", "user": ""}, "autopilot": {"repos": ""}, "digest": {"at": ""},
+                 "comments": {}})
     try:
         c.read(CONFIG, encoding="utf-8-sig")  # Windows: Notepad may save it with a BOM
     except UnicodeDecodeError:
@@ -976,6 +978,30 @@ def config():
         fail(f"{home(CONFIG)} cannot be read: {why}",
              "fix that line: each [section] once, each name once in it, and every line `name = value`")
     return c
+
+
+def comments_from(repo, strict=False):
+    """The people besides you whose comments a card of repo passes on to its agent and reviewer: [comments] from, and
+    <repo>.from, as lower-case logins (GitHub's ignore case).
+    strict: a name or a login that does not read stops, whatever its repo (sync and the commands that start a card,
+    before anything changes); elsewhere it hears no one, so a config broken meanwhile never ends a run."""
+    heard = set()
+    for key, value in config()["comments"].items():  # configparser gives the names in lower case
+        m = re.fullmatch(r"(?:([\w.-]+/[\w.-]+)\.)?from", key)
+        if not m:
+            if not strict:
+                continue
+            fail(f"[comments] takes from and <owner>/<repo>.from; got {key!r}",
+                 f"fix it in {home(CONFIG)} (see docs/task-format.md)")
+        for login in filter(None, re.split(r"[,\s]+", value)):
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", login):  # _: the logins a company manages
+                if not strict:
+                    continue
+                fail(f"[comments] {key} takes GitHub logins (alice, bob); got {login!r}",
+                     f"fix it in {home(CONFIG)} (see docs/task-format.md)")
+            if m[1] in (None, (repo or "").lower()):
+                heard.add(login.lower())
+    return heard
 
 
 def board_config():
@@ -1903,6 +1929,8 @@ def report_comment(t, blocked="", report="", review="", pr="", auto_review=""):
 
 
 RESUMED_LINE = r"\n\nResumed once at [^\n]*"
+WITHHELD_LINE = r"\n\nComments not passed on: [^\n]*"
+WITHHELD_SHOWN = 10  # people, and links of each, that the line names: anyone may comment on a public PR
 
 
 def interrupted_text(why):
@@ -1921,26 +1949,45 @@ def resumed_line(t):
                     * bool(waits and not t.get("limit_until")))
 
 
+def withheld_line(t):
+    """The report's line on the comments this run was not given (human_comments), "" for none. The logins are in
+    backticks: a bare @name would notify them."""
+    withheld = t.get("withheld") or {}
+    if not withheld:
+        return ""
+    people = [f"{f'`@{who}`' if who else 'a deleted account'}, {len(links)} comment{'s' * (len(links) != 1)} "
+              f"({' '.join(links[:WITHHELD_SHOWN])}{' ...' * (len(links) > WITHHELD_SHOWN)})"
+              for who, links in list(withheld.items())[:WITHHELD_SHOWN]]
+    more = len(withheld) - len(people)
+    return (f"Comments not passed on: {'; '.join(people)}{f'; and {more} more people' if more else ''}. To use one: "
+            f"`task send-back {t['id']} \"Apply this: <link>\"`. To always hear someone: `[comments] from` in the config.")
+
+
 def run_lines(t, report):
-    """What a report comment says of the run after the report: resumed_line and undelivered_line."""
-    return "\n\n".join(filter(None, [resumed_line(t), undelivered_line(t, report)]))
+    """What a report comment says of the run after the report: resumed_line, undelivered_line, and withheld_line."""
+    return "\n\n".join(filter(None, [resumed_line(t), undelivered_line(t, report), withheld_line(t)]))
 
 
 def issue(t):
     """Body, labels, and task-hub comments of the task's Issue."""
     data = gh_json("issue", "view", t["id"], "--repo", board()["issues"], "--json", "body,state,comments,labels")
-    reports = [c["body"] for c in data.get("comments", []) if c["body"].startswith(REPORT_MARK)]
-    replans = [c["body"] for c in data.get("comments", []) if c["body"].startswith(REPLAN_MARK)]
+    # the next prompt carries the report and the replan: one that anyone else wrote, with task-hub's marker on it, is
+    # none. Someone of [comments] from may run task-hub on this board too
+    heard = comments_from(t.get("repo"))
+    own = [c for c in data.get("comments", []) if c.get("viewerDidAuthor") is True
+           or ((c.get("author") or {}).get("login") or "").lower() in heard]
+    reports = [c["body"] for c in own if c["body"].startswith(REPORT_MARK)]
+    replans = [c["body"] for c in own if c["body"].startswith(REPLAN_MARK)]
     # A public comment is not permission to edit or close another Issue with this account's credentials.
     links = [(m[1], c["body"]) for c in data.get("comments", [])
              if c["body"].startswith(LINK_MARK) and c.get("viewerDidAuthor") is True
              for m in [re.search(r"([\w.-]+/[\w.-]+#\d+)", c["body"])] if m]
     project = re.search(r"(?m)^Project: ([\w.-]+/\d+)\s*$", links[-1][1]) if links else None
-    reported = [c.get("createdAt") or "" for c in data.get("comments", []) if c["body"].startswith(REPORT_MARK)]
+    reported = [c.get("createdAt") or "" for c in own if c["body"].startswith(REPORT_MARK)]
     return {"body": data.get("body") or "", "state": data.get("state", ""), "report": reports[-1] if reports else "",
             "reported": reported[-1] if reported else "", "replans": replans, "link": links[-1][0] if links else "",
             "link_project": project[1] if project else "",
-            "own_comments": [c["body"] for c in data.get("comments", []) if c["body"].startswith((REPORT_MARK, REPLAN_MARK))],
+            "own_comments": [c["body"] for c in own if c["body"].startswith((REPORT_MARK, REPLAN_MARK))],
             "comments": [{"author": (c.get("author") or {}).get("login") or "", "createdAt": c.get("createdAt") or "",
                           "body": c.get("body") or ""} for c in data.get("comments") or []],
             "readiness": latest_readiness(data.get("comments") or []),
@@ -1948,15 +1995,38 @@ def issue(t):
             "research": any(label.get("name", "").lower() == RESEARCH_LABEL for label in data.get("labels") or [])}
 
 
+def signed_in():
+    """The login gh is signed in with. RuntimeError when it cannot be read: guessing would drop your own comments, or
+    pass on a stranger's."""
+    try:
+        login = (gh_json("api", "user") or {}).get("login")
+    except NetTimeout:  # no answer, not a refusal: the next check starts the card (sync)
+        raise
+    except (RuntimeError, ValueError) as e:
+        raise RuntimeError(f"cannot tell whose comments to pass on: `gh api user` failed: {e}") from None
+    if not login:
+        raise RuntimeError("cannot tell whose comments to pass on: `gh api user` gave no login")
+    return login
+
+
 def human_comments(t, since):
-    """What people wrote on the task's Issue and on its PR from `since` (the earlier run's start) on, oldest first:
+    """(what the people the card listens to wrote on the task's Issue and on its PR from `since` (the earlier run's
+    start) on, oldest first; what anyone else wrote there, as {login: [links]}, "" for a deleted account).
     Issue comments, and the PR's conversation comments, review bodies, and line comments (with their place).
-    task-hub's own comments (they start with "<!-- task-hub") and bots' are left out. REST, like pr_merged:
-    the first 100 of each kind changed since then is plenty for one re-run."""
+    The card listens to you (signed_in, asked only when there is a comment) and to [comments] from: on a public repo
+    anyone can comment, and a comment is an instruction to the agent. task-hub's own comments (they start with
+    "<!-- task-hub") and bots' are left out of both. REST, like pr_merged: the first 100 of each kind changed since
+    then is plenty for one re-run."""
     def human(c, at):
         user, body = c.get("user") or {}, (c.get("body") or "").strip()
-        return bool(at) and at >= since and body and not body.startswith("<!-- task-hub") \
+        return bool(at) and at >= since and body \
             and user.get("type") != "Bot" and not (user.get("login") or "").endswith("[bot]")
+
+    def login(c):
+        return (c.get("user") or {}).get("login") or ""
+
+    def marked(c):
+        return c["body"].strip().startswith("<!-- task-hub")
 
     def place(c):
         line, first, old = c.get("line"), c.get("start_line"), ""
@@ -1976,8 +2046,17 @@ def human_comments(t, since):
                   for r in gh_json("api", f"{pulls}/reviews?per_page=100") if r.get("state") != "PENDING"]
         found += [("PR line comment" + place(c), c, c.get("created_at"))
                   for c in gh_json("api", f"{pulls}/comments?since={since}&per_page=100")]
-    return sorted(([kind, (c.get("user") or {}).get("login") or "someone", at, c["body"].strip()]
-                   for kind, c, at in found if human(c, at)), key=lambda x: x[2])
+    found = sorted((x for x in found if human(x[1], x[2])), key=lambda x: x[2])
+    # only task-hub's own reports, as after most runs: nobody to tell apart. A second writer among them forged one
+    if all(marked(c) for _, c, _ in found) and len({login(c) for _, c, _ in found}) < 2:
+        return [], {}
+    heard = {signed_in().lower()} | comments_from(t.get("repo"))
+    withheld = {}
+    for _, c, _ in found:
+        if login(c).lower() not in heard:
+            withheld.setdefault(login(c), []).append(c.get("html_url") or "no link")
+    return [[kind, login(c), at, c["body"].strip()] for kind, c, at in found
+            if login(c).lower() in heard and not marked(c)], withheld
 
 
 def comments_text(comments):
@@ -2734,7 +2813,8 @@ def launch(t):
     # A start whose `_run` never began (its move to In progress timed out) told no one: from where that start read
     since = (earlier.get("comments_since", "") if never_ran(earlier) else earlier.get("started")) or i["reported"]
     t["comments_since"] = since
-    comments = comments_text(human_comments({**t, "pr": earlier.get("pr", "")}, since)) if since else ""
+    heard, withheld = human_comments({**t, "pr": earlier.get("pr", "")}, since) if since else ([], {})
+    comments, t["withheld"] = comments_text(heard), withheld or ""
     t["research"] = "yes" if i["research"] else ""
     write_rules(t, wt, i["body"])
     limits, paid = goal_budget(i["body"])
@@ -3284,7 +3364,7 @@ def build_prompt(t, i, comments=""):
              "", i["body"].strip()]
     if i["report"]:
         lines += ["", "# Earlier run", "", "An earlier run of this task stopped. Its report:", "",
-                  i["report"].replace(REPORT_MARK, "").strip()]
+                  re.sub(WITHHELD_LINE, "", i["report"]).replace(REPORT_MARK, "").strip()]
         if report_parts(i["report"]).get("Suggested instructions"):
             lines += ["", "Its Suggested instructions were there for the human to check before moving the card to "
                           "Ready again: follow them, unless the Goal or a comment since says otherwise."]
@@ -7032,6 +7112,7 @@ def sync(started_here=False):
     autopilot = autopilot_config()
     readiness = readiness_mode()
     limits = limit_resume(strict=True)
+    comments_from("", strict=True)
     lines, changed, errors = [], [], []
     open_ = tasks()
     queued = {e["id"] for e in read_queue()} if merge["queue"] else set()
@@ -8302,7 +8383,7 @@ def cmd_watch(_):
 
 
 def watch_loop():
-    board(), parallel(), autopilot_config(), digest_at()  # fail fast on a bad config
+    board(), parallel(), autopilot_config(), digest_at(), comments_from("", strict=True)  # fail fast on a bad config
     try:
         trigger_config()
     except ValueError as e:
@@ -9267,7 +9348,7 @@ def cmd_start(a):
         return
     if t["status"] not in StatusLifecycle.startable_explicitly:
         fail(f"task {t['id']} is {t['status']}; only Backlog or Blocked tasks can be started")
-    parallel()  # a bad config stops before the card moves
+    parallel(), comments_from("", strict=True)  # a bad config stops before the card moves
     if a["agent"]:
         set_text(t, "Agent", a["agent"])
     set_status(t, READY)
@@ -9354,7 +9435,7 @@ def cmd_send_back(a):
              why or None)
     if t["running"]:  # a replanner after Blocked, or the merge queue's conflict fix in its worktree
         fail(f"task {t['id']} is still running ({t.get('stage') or 'starting'})", "send it back once it has finished")
-    parallel()  # a bad config stops before anything changes
+    parallel(), comments_from("", strict=True)  # a bad config stops before anything changes
     before = t["status"]
     url = human_comment(t, text)  # first: the comment is on the Issue whatever fails next
     queued = any(e["id"] == t["id"] for e in read_queue())
