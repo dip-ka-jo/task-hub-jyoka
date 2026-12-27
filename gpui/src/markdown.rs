@@ -288,32 +288,49 @@ fn hsla(c: u32) -> Hsla {
     rgb(c).into()
 }
 
+fn style(mark: Mark) -> HighlightStyle {
+    match mark {
+        Mark::Bold => HighlightStyle { font_weight: Some(FontWeight::BOLD), ..Default::default() },
+        Mark::Italic => HighlightStyle { font_style: Some(FontStyle::Italic), ..Default::default() },
+        Mark::Strike => HighlightStyle {
+            strikethrough: Some(StrikethroughStyle { thickness: px(1.), color: Some(hsla(MUTED)) }),
+            color: Some(hsla(MUTED)),
+            ..Default::default()
+        },
+        // HighlightStyle cannot switch fonts, so inline code is colored, not monospace
+        Mark::Code => HighlightStyle {
+            color: Some(hsla(CODE_FG)),
+            background_color: Some(hsla(CODE_BG)),
+            ..Default::default()
+        },
+        Mark::Link => HighlightStyle {
+            color: Some(hsla(LINK)),
+            underline: Some(UnderlineStyle { thickness: px(1.), color: Some(hsla(LINK)), wavy: false }),
+            ..Default::default()
+        },
+    }
+}
+
+/// The marks as `with_highlights` needs them: in order and never overlapping. gpui does not check it there, and
+/// crashes when it draws a text whose runs then end inside a Japanese character ("not a char boundary").
+/// Nested marks (a code in bold) do overlap, and come inner first (`end_mark`). So the text is cut wherever a mark
+/// starts or ends, and each piece gets the styles of all the marks over it; the inner one wins where two set the same.
+fn highlights(i: &Inline) -> Vec<(Range<usize>, HighlightStyle)> {
+    let mut cuts: Vec<usize> = i.marks.iter().flat_map(|(r, _)| [r.start, r.end]).collect();
+    cuts.sort_unstable();
+    cuts.dedup();
+    cuts.windows(2).filter_map(|cut| {
+        let piece = cut[0]..cut[1];
+        i.marks.iter().rev().filter(|(r, _)| r.start <= piece.start && piece.end <= r.end)
+            .map(|(_, mark)| style(*mark))
+            .reduce(|outer, inner| outer.highlight(inner))
+            .map(|merged| (piece, merged))
+    }).collect()
+}
+
 /// One paragraph's text as a single wrapped element. `id` must be unique in the window when it has links.
 fn inline(id: ElementId, i: &Inline) -> AnyElement {
-    let highlights: Vec<(Range<usize>, HighlightStyle)> = i.marks.iter().map(|(range, mark)| {
-        let style = match mark {
-            Mark::Bold => HighlightStyle { font_weight: Some(FontWeight::BOLD), ..Default::default() },
-            Mark::Italic => HighlightStyle { font_style: Some(FontStyle::Italic), ..Default::default() },
-            Mark::Strike => HighlightStyle {
-                strikethrough: Some(StrikethroughStyle { thickness: px(1.), color: Some(hsla(MUTED)) }),
-                color: Some(hsla(MUTED)),
-                ..Default::default()
-            },
-            // HighlightStyle cannot switch fonts, so inline code is colored, not monospace
-            Mark::Code => HighlightStyle {
-                color: Some(hsla(CODE_FG)),
-                background_color: Some(hsla(CODE_BG)),
-                ..Default::default()
-            },
-            Mark::Link => HighlightStyle {
-                color: Some(hsla(LINK)),
-                underline: Some(UnderlineStyle { thickness: px(1.), color: Some(hsla(LINK)), wavy: false }),
-                ..Default::default()
-            },
-        };
-        (range.clone(), style)
-    }).collect();
-    let text = StyledText::new(SharedString::from(i.text.clone())).with_highlights(highlights);
+    let text = StyledText::new(SharedString::from(i.text.clone())).with_highlights(highlights(i));
     if i.links.is_empty() {
         return text.into_any_element();
     }
@@ -381,6 +398,7 @@ pub fn render(blocks: &[Block], scope: &str) -> Vec<AnyElement> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::TextStyle;
 
     #[test]
     fn ticket_shapes() {
@@ -424,5 +442,40 @@ mod tests {
         for (r, _) in &p.marks {
             assert!(p.text.is_char_boundary(r.start) && p.text.is_char_boundary(r.end));
         }
+    }
+
+    /// The styled ranges as (text, style), after gpui has made its text runs from them: with ranges that overlap or
+    /// go back, `with_default_highlights` panics here ("invalid text run").
+    fn highlighted(md: &str) -> Vec<(String, HighlightStyle)> {
+        let blocks = parse(md);
+        let Block::Paragraph(p) = &blocks[0] else { panic!() };
+        let _ = StyledText::new(p.text.clone()).with_default_highlights(&TextStyle::default(), highlights(p));
+        highlights(p).into_iter().map(|(r, style)| (p.text[r].to_string(), style)).collect()
+    }
+
+    #[test]
+    fn nested_marks_in_japanese_keep_both_styles() {
+        let bold = style(Mark::Bold);
+        assert_eq!(highlighted("前 **太字の中の `code` と [リンク](https://example.com)** 後"), vec![
+            ("太字の中の ".into(), bold),
+            ("code".into(), bold.highlight(style(Mark::Code))),
+            (" と ".into(), bold),
+            ("リンク".into(), bold.highlight(style(Mark::Link))),
+        ]);
+    }
+
+    #[test]
+    fn the_inner_mark_wins_where_both_set_the_same_thing() {
+        let (link, code) = (style(Mark::Link), style(Mark::Code));
+        // the same range: the code's color, the link's underline
+        assert_eq!(highlighted("[`コード`](https://example.com)"), vec![("コード".into(), link.highlight(code))]);
+        // three deep, and marks next to each other with no text between
+        let (strike, italic) = (style(Mark::Strike), style(Mark::Italic));
+        assert_eq!(highlighted("~~消す*斜体`値`*~~**太字**"), vec![
+            ("消す".into(), strike),
+            ("斜体".into(), strike.highlight(italic)),
+            ("値".into(), strike.highlight(italic).highlight(code)),
+            ("太字".into(), style(Mark::Bold)),
+        ]);
     }
 }
