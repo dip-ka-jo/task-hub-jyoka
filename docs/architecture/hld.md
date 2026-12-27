@@ -151,7 +151,7 @@ flowchart TB
 | Kiro の hook と workflow、Pi の拡張 | 出来事を会話に届ける | 自分のカーソルのファイルだけ |
 | Slackトリアージ | スレッドからタスクの案を作る | 人が「登録」を押したときの `task new` だけ |
 | `task intake` | ntfy のトピックを購読し、合言葉の付いた文を Backlog のカードにする。In review の通知のボタン(Merge、Reject)の文も受ける | Backlog のカードの登録、トークンの合ったボタンの PR をマージキューに入れる、または PR を閉じてカードを Blocked にする、ntfy への返事だけ(Ready には動かさない) |
-| マージキュー(`[merge] queue`、既定はオフ) | 人が承認した PR(`task merge`、wait for merge の列)を、リポジトリごとに 1 つずつ base に追いつかせ、チェックを待ってマージする。競合は `task _fix` がエージェントに解かせる。キューにない In review の PR の競合は知らせるだけ。マージのあと base の CI を見て、そのマージで赤くなったら revert の PR を作り、そのリポジトリのキューを止める | `merge-queue.json`、PR のブランチへのマージコミットの push、承認した PR のマージ、止めたときの Blocked とコメント、revert の PR(新しいブランチ。base には push しない)とその Issue へのコメント |
+| マージキュー(`[merge] queue`、既定はオフ) | 人が承認した PR(`task merge`、wait for merge の列)を、リポジトリごとに 1 つずつ base に追いつかせ、チェックを待ってマージする。競合は `task _fix` がエージェントに解かせる。キューにない In review の PR の競合は知らせるだけ。マージのあと base の CI を見て、そのマージで赤くなったら revert の PR を作り、そのリポジトリのキューを止める。runner が付かなかった CI は失敗に数えず、もう一度動かす | `merge-queue.json`、PR のブランチへのマージコミットの push、承認した PR のマージ、止めたときの Blocked とコメント、revert の PR(新しいブランチ。base には push しない)とその Issue へのコメント |
 | `task check <番号>` | Ready の前の Goal の確かめ。文脈のない Goldfish(Comprehension、4 視点の批評を同時に、Readiness)が、Goal と base ブランチのコードだけを読んで GO / NO-GO を出す。`[runner] readiness` が `warn`(既定)なら、`sync` は今の Goal への GO がない Ready のカードも始めて知らせ、`require` なら始めない | Issue の判定のコメント、カードの Readiness 欄(なければ作る)、Goldfish ごとの使い捨ての worktree(変えたら戻して blocked) |
 | `task _fix <番号> <base>` | 1 回の競合の解消(base のマージを始め、エージェントがファイルを直し、task-hub がマージコミットを作って push) | そのタスクの worktree、PR のブランチ、Issue のコメント、カード(Blocked のときだけ) |
 
@@ -321,6 +321,7 @@ sequenceDiagram
         else チェックの段
             Task->>GH: gh pr checks(ci-wait)
             Task->>GH: 落ちたら gh run rerun --failed(コミットごとに 1 回、ci-rerun)。また落ちたら Blocked
+            Task->>GH: cancel のチェックは annotation を 1 回読む。runner が付かなかったなら rerun(run ごとに 3 回まで、no-runner)。過ぎたら Blocked
             Task->>GH: 走らせ直すときだけ、落ちたジョブのログを読む(落ちたテストの名前を ci-rerun に。task stats が数える)
             Task->>GH: CLEAN なら gh pr merge --merge(merged、Done)、task/<id> のブランチを消す
             Task->>Q: マージコミットを watch に足す([merge] revert)
@@ -341,6 +342,9 @@ sequenceDiagram
         Task->>GH: gh run list --commit <マージ>
         alt 動いている
             Task->>Task: 待つ(ci_minutes まで)
+        else runner が付かなかった(落ちた実行のジョブを 1 回読んで見分ける)
+            Task->>GH: gh run rerun --failed(run ごとに 3 回まで、no-runner)
+            Task-->>You: 過ぎたら base-unchecked(戻さない、キューは止めない)、watch から外す
         else 落ちた
             Task->>GH: gh run list --commit <直前のコミット>(分からなければその前、10 まで)
             alt 直前でも落ちていた
