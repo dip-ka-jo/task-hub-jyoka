@@ -2270,6 +2270,72 @@ wait
         self.assertIn(f"resumed: task {tid} at preparing", out)
         self.assertEqual(self.wait(tid), "In review", self.comments(tid)[-1])
         self.assertEqual(json.loads(self.run_file(tid).read_text())["resumes"], "")  # its agent never ran: not counted
+        # and neither the check nor the run's log calls it the one resume
+        self.assertIn(f"resumed: task {tid} at preparing (the run process is gone), not counted: its agent never ran\n", out)
+        [line] = [x for x in self.task("log", tid, "--full").splitlines() if x.startswith("== resumed at")]
+        self.assertEqual(line, "== resumed at preparing: its agent never ran (not counted)")
+        self.assertNotIn("Resumed once", self.comments(tid)[-1])
+
+    def test_a_run_that_stops_after_an_uncounted_resume_is_resumed_once_then_blocked(self):
+        tid = self.new("frozen")
+        self.move(tid, "Ready")
+        self.aborted_start(tid, after=True)
+        outs = [self.task()]  # its agent never ran: not counted
+        self.wait_for(lambda: len(self.agent_calls()) == 1 and self.run_state(tid).get("agent_pid"))
+        self.assertEqual(self.run_state(tid)["resumes"], "")
+        self.kill_run_and_agent(tid)
+        outs.append(self.task())
+        self.assertIn(f"resumed: task {tid} at agent (the run process is gone), once", outs[1])
+        self.assertEqual(self.run_state(tid)["resumes"], "1")
+        self.wait_for(lambda: len(self.agent_calls()) == 2 and self.run_state(tid).get("agent_pid"))
+        self.kill_run_and_agent(tid)
+        outs.append(self.task())
+        self.assertNotIn("resumed:", outs[2])
+        self.assertEqual(self.status(tid), "Blocked")
+        self.assertIn("the run stopped unexpectedly again, after resuming once at agent", self.comments(tid)[-1])
+        self.assertEqual(len(self.agent_calls()), 2)
+        self.assertEqual(["), once" in out for out in outs], [False, True, False])
+        resumes = [x for x in self.task("log", tid, "--full").splitlines() if x.startswith("== resumed at")]
+        self.assertEqual([", once" in x for x in resumes], [False, True])
+
+    def test_an_uncounted_resume_whose_run_never_begins_either_is_counted_the_next_time(self):
+        """never_ran is true once per run: a run that keeps dying before it records its pid is not resumed forever."""
+        tid = self.new("frozen")
+        self.move(tid, "Ready")
+        self.aborted_start(tid, after=True)
+        self.task()
+        self.wait_for(lambda: len(self.agent_calls()) == 1 and self.run_state(tid).get("agent_pid"))
+        self.kill_run_and_agent(tid)
+        long_ago = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 200))
+        never_began = {"stage": "preparing", "pid": "", "agent_pid": "", "resumed_at": long_ago}  # past alive()'s grace
+        unread = {"resume_stage": "preparing", "resume_why": "its agent never ran (not counted)"}  # as relaunch left them
+        self.run_file(tid).write_text(json.dumps({**self.run_state(tid), **never_began, **unread}))
+        self.assertIn(f"resumed: task {tid} at preparing (the run process is gone), once", self.task())
+        self.assertEqual(self.run_state(tid)["resumes"], "1")
+        self.wait_for(lambda: len(self.agent_calls()) == 2 and self.run_state(tid).get("agent_pid"))
+        self.assertIn("== resumed at preparing, once: it was cut short there", self.task("log", tid, "--full"))
+        self.kill_run_and_agent(tid)
+        self.run_file(tid).write_text(json.dumps({**self.run_state(tid), **never_began}))
+        self.assertNotIn("resumed:", self.task())
+        self.assertEqual(self.status(tid), "Blocked")
+        self.assertIn("the run stopped unexpectedly again, after resuming once at preparing", self.comments(tid)[-1])
+
+    def test_an_uncounted_resume_that_cannot_start_is_blocked_and_not_tried_again(self):
+        tid = self.new()
+        self.move(tid, "Ready")
+        record = self.aborted_start(tid, after=True)
+        self.run_file(tid).write_text(json.dumps({**record, "log": str(self.root / "no-such-folder/run.log")}))
+        self.assertNotIn("resumed:", self.task())
+        self.assertEqual(self.status(tid), "Blocked")
+        self.assertIn("the run stopped unexpectedly; could not resume it: ", self.comments(tid)[-1])
+        state = self.run_state(tid)
+        self.assertEqual([state.get(k) for k in ("resumes", "resume_stage", "resume_why", "resumed_at")], [""] * 4)
+        self.run_file(tid).write_text(json.dumps({**state, "log": record["log"]}))  # it could start now
+        said = len(self.comments(tid))
+        self.assertNotIn("resumed:", self.task())
+        self.assertEqual(self.status(tid), "Blocked")
+        self.assertEqual(len(self.comments(tid)), said)
+        self.assertEqual(self.agent_calls(), [])
 
     # --- choosing ---
 
