@@ -357,6 +357,23 @@ def call_name(cmd):
     return " ".join(name)
 
 
+def kill_as_agent(pgid, user):
+    """Kill what [sandbox]'s user has in the process group: this user may not signal it, and SIGKILL is nothing sudo
+    can pass on. Tried again for a moment while the group is not empty: a sudo that only just started has not become
+    that user yet. The user comes from the call itself, not the config, which may have changed or be broken by now.
+    Never raises for a kill that does not work, and never waits without a limit."""
+    argv = ["sudo", "-n", "-u", user, "-D", "/", "--", "kill", "-s", "KILL", "--", f"-{pgid}"]
+    end = time.monotonic() + 5
+    with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+        while True:
+            # not run() or subprocess.run: both wait for a sudo that hangs, which this user may not be able to kill
+            kill = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL, **AGENT_GROUP)
+            if kill.wait(timeout=5) == 0 or not group_left(pgid) or time.monotonic() > end:
+                return
+            time.sleep(0.1)
+
+
 def kill_call(proc):
     """Kill the process and what it started (gh's helpers, git's transports), then let go of its pipes: a child that
     got away keeps them open, and reading them to the end would wait for it."""
@@ -365,6 +382,8 @@ def kill_call(proc):
             proc.kill()
         else:
             os.killpg(proc.pid, signal.SIGKILL)
+    if proc.args[:3] == ["sudo", "-n", "-u"]:  # as_agent
+        kill_as_agent(proc.pid, proc.args[3])
     for pipe in (proc.stdout, proc.stderr):
         with contextlib.suppress(OSError, ValueError):
             pipe.close()
@@ -373,8 +392,9 @@ def kill_call(proc):
 
 
 def run(*cmd, cwd=None, check=False, timeout=None):
-    """timeout: seconds; past it the call and its children are stopped and it raises RuntimeError. The write it
-    was making may have reached the other side all the same: callers read the state again, never repeat it at once."""
+    """timeout: seconds; past it the call and its children are stopped and it raises RuntimeError. Ctrl-C stops them
+    too, and goes on as Ctrl-C. The write it was making may have reached the other side all the same: callers read
+    the state again, never repeat it at once."""
     watch_step_mark(timeout or 0)
     argv = [str(c) for c in cmd]
     if timeout is None:
@@ -386,6 +406,9 @@ def run(*cmd, cwd=None, check=False, timeout=None):
         except subprocess.TimeoutExpired:
             kill_call(proc)
             raise NetTimeout(f"{call_name(cmd)} timed out after {timeout:g}s") from None
+        except BaseException:  # Ctrl-C reaches only task-hub, not the call's own session: it must not outlive us
+            kill_call(proc)
+            raise
         r = subprocess.CompletedProcess(argv, proc.returncode, out_, err_)
     # not text=True: its universal newlines split a line git redraws with \r, which git_said keeps whole
     r.stdout, r.stderr = (b.decode(errors="replace").replace("\r\n", "\n") for b in (r.stdout, r.stderr))

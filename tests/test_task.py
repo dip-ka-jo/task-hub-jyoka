@@ -2066,6 +2066,127 @@ os.execv(real, [real, *sys.argv[1:]])
         self.wait_for(lambda: all(process_gone(p) for p in pids), what=lambda: f"hung gh {pids} to be gone")
         self.assertEqual(self.status(tid), "Ready")  # nothing started, nothing blocked
 
+    def test_ctrl_c_stops_the_gh_the_watch_waits_for(self):
+        self.new()
+        self.hanging_gh("items(first: 100", skip=1)  # the cards query of the check
+        del self.env["TASK_NET_SECONDS"]  # so the time limit is far off: only Ctrl-C can stop it
+        p = subprocess.Popen([str(BIN), "watch"], env=self.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             text=True, stdin=subprocess.DEVNULL)
+        try:
+            self.wait_for(self.hung_pids)
+            p.send_signal(signal.SIGINT)
+            said, _ = p.communicate(timeout=20)
+            self.assertEqual(p.returncode, 130, said)
+            self.assertNotIn("Traceback", said)
+            pids = self.hung_pids()
+            self.assertEqual(len(pids), 2)  # gh and what it started
+            self.assertEqual([pid for pid in pids if not process_gone(pid)], [])  # already, when the watch ends
+        finally:
+            for pid in self.hung_pids():
+                with contextlib.suppress(OSError):
+                    os.kill(pid, signal.SIGKILL)
+            p.kill()
+            p.wait(timeout=20)
+            p.stdout.close()
+
+    def sudo_git(self, sudo_kill):
+        """run() of a git that never answers behind a stand-in for sudo, which runs git as its child in the same
+        process group, as the real one does, and hands `kill` to sudo_kill (a shell line). Its argv and the pids."""
+        bin_ = self.root / "sudobin"
+        bin_.mkdir(exist_ok=True)
+        pids = self.root / "hang-pids.txt"
+        pids.unlink(missing_ok=True)
+        (bin_ / "sudo").write_text(f"""#!/bin/sh
+echo "$*" >> '{self.root}/sudo-calls.txt'
+while [ "$1" != "--" ]; do shift; done
+shift
+if [ "$1" = kill ]; then {sudo_kill}; fi
+"$@"
+""")
+        (bin_ / "git").write_text(f"""#!/bin/sh
+sleep 300 &
+echo "$$ $!" > '{pids}.new'
+mv '{pids}.new' '{pids}'
+wait
+""")
+        for f in bin_.iterdir():
+            f.chmod(0o755)
+        return ["sudo", "-n", "-u", "task-agent", "-H", "-D", "/", "--", "git", "-C", "/", "fetch", "-q"], \
+            {"PATH": f"{bin_}:{os.environ['PATH']}"}
+
+    def sweep_hung(self):
+        for pid in self.hung_pids():
+            with contextlib.suppress(OSError):
+                os.kill(pid, signal.SIGKILL)
+
+    def test_a_git_of_the_sandbox_user_is_stopped_as_that_user(self):
+        """No second user here: os.killpg is made to reach what it reaches on Linux, sudo alone or (a sudo that became
+        root entirely) nothing. What a real second user changes is the test below, on Linux."""
+        task = self.load_bin()
+
+        def only_sudo(pid, sig):
+            os.kill(pid, sig)
+
+        def nothing(pid, sig):
+            raise PermissionError(1, "Operation not permitted")
+
+        def interrupt(_proc, *_a, **_k):
+            self.wait_for(self.hung_pids)
+            raise KeyboardInterrupt
+        self.addCleanup(self.sweep_hung)
+        for reach in (only_sudo, nothing):
+            for stop in ("timeout", "ctrl-c"):
+                with self.subTest(killpg=reach.__name__, stop=stop):
+                    argv, env = self.sudo_git('exec "$@"')
+                    with unittest.mock.patch.dict(os.environ, env), unittest.mock.patch.object(os, "killpg", reach):
+                        if stop == "timeout":
+                            with self.assertRaisesRegex(task.NetTimeout, r"^git fetch timed out after 2s$"):
+                                task.run(*argv, timeout=2)
+                        else:
+                            with unittest.mock.patch.object(subprocess.Popen, "communicate", interrupt), \
+                                    self.assertRaises(KeyboardInterrupt):
+                                task.run(*argv, timeout=60)
+                    pids = self.hung_pids()
+                    self.assertEqual(len(pids), 2)
+                    self.wait_for(lambda: all(process_gone(p) for p in pids), what=lambda: f"git {pids} to be gone")
+        kills = [c for c in (self.root / "sudo-calls.txt").read_text().splitlines() if " kill " in c]
+        self.assertRegex(kills[0], r"^-n -u task-agent -D / -- kill -s KILL -- -\d+$")
+
+    def test_a_sandbox_user_that_cannot_be_asked_to_kill_never_ends_task_hub(self):
+        task = self.load_bin()
+        self.addCleanup(self.sweep_hung)
+        for name, sudo_kill in (("refused", "exit 1"), ("hangs", "exec sleep 8")):
+            with self.subTest(name):
+                argv, env = self.sudo_git(sudo_kill)
+                began = time.monotonic()
+                with unittest.mock.patch.dict(os.environ, env), \
+                        unittest.mock.patch.object(os, "killpg", lambda pid, sig: os.kill(pid, sig)), \
+                        self.assertRaisesRegex(task.NetTimeout, "git fetch timed out"):
+                    task.run(*argv, timeout=2)
+                self.assertLess(time.monotonic() - began, 20)
+                self.sweep_hung()
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("sudo")
+                         and subprocess.run(["sudo", "-n", "-u", SANDBOX_USER, "-D", "/", "--", "true"],
+                                            capture_output=True, stdin=subprocess.DEVNULL).returncode == 0,
+                         f"needs a sandbox user {SANDBOX_USER} you can sudo to without a password (docs/sandbox.md)")
+    def test_a_real_sandbox_users_command_that_timed_out_is_gone(self):
+        """The real sudo and second user: run() stops the shell and its child, both of that user."""
+        task = self.load_bin()
+        seconds = str(300 + os.getpid() / 1e7)  # tells this test's sleeps from any other's
+        left = lambda: subprocess.run(["pgrep", "-u", SANDBOX_USER, "-f", f"sleep {seconds}"],
+                                      capture_output=True, text=True).stdout.split()
+        argv = ["sudo", "-n", "-u", SANDBOX_USER, "-H", "-D", "/", "--", "sh", "-c", f"sleep {seconds} & wait"]
+        began = time.monotonic()
+        try:
+            with self.assertRaises(task.NetTimeout):
+                task.run(*argv, timeout=2)
+            self.assertLess(time.monotonic() - began, 20)
+            self.wait_for(lambda: not left(), what=lambda: f"{left()} to be gone")
+        finally:
+            subprocess.run(["sudo", "-n", "-u", SANDBOX_USER, "-D", "/", "--", "pkill", "-KILL", "-f", f"sleep {seconds}"],
+                           stdin=subprocess.DEVNULL, timeout=20)
+
     def test_a_write_that_timed_out_is_not_done_twice(self):
         tid = self.new()
         self.move(tid, "Ready")

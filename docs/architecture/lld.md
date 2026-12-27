@@ -1183,6 +1183,12 @@ GitHub と話す呼び出しは `run(..., timeout=)` で時間を区切ります
   長い正常な呼び出しを切らず、止まった watch が 1 回の確認で戻ってくる長さにした。`git clone` だけは 5 倍(`git_wait`)
 - 時間切れは、子と、その子が起こしたプロセスをまとめて止め(`kill_call`。`start_new_session` の組、Windows は子だけ)、
   出力の管を閉じ、`NetTimeout`(`RuntimeError`)を出します。孫が出力を開いたままでも待ちません
+- Ctrl-C(`KeyboardInterrupt`)でも、同じように `kill_call` で止めてから、そのまま上に投げます。子は別のセッションにいて、
+  端末の Ctrl-C が届かないためです。止めた書き込みは、時間切れと同じく、もう GitHub に届いているかもしれません。
+  `task _run` が git や GitHub の呼び出しの途中で受けた SIGHUP と SIGTERM は、今までどおりその場で終わり、呼び出しは止めません
+- `[sandbox] mode = user` の git は `sudo` の先の専用ユーザーで動くので、こちらの SIGKILL は届きません(`sudo` も SIGKILL を
+  中継できない)。`kill_call` は、専用ユーザーの `kill` でもグループを止めます(`kill_as_agent`)。起動した直後で `sudo` が
+  まだ専用ユーザーになっていないときのために、グループが空になるまで 5 秒ほど試します。止められなくても例外は出しません
 - エラーの文は `gh api repos/<repo>/pulls timed out after 120s` の形です。呼び出しの名前(プログラムとサブコマンド、
   `gh api` は `?` の前まで)と秒数だけで、`-f` や `-F` の値、トークン、本文は出ません(`call_name`)
 - `watch` は `RuntimeError` として受け、1 行の `error: ...` を出して次の回に進みます
