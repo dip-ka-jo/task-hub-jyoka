@@ -228,7 +228,8 @@ export function activate(context: vscode.ExtensionContext, run: Run = runTaskLis
     vscode.window.registerWebviewViewProvider(SHIP, ship),
     { dispose: () => { clearInterval(timer); clearInterval(frames) } })
   registerTabs(context, () => provider.board?.cards ?? [])
-  registerDecide(context, () => groups(provider.board?.cards ?? [], provider.more).flatMap(g => g.cards), () => refresh(true), exec)
+  registerDecide(context, () => groups(provider.board?.cards ?? [], provider.more).flatMap(g => g.cards), () => refresh(true),
+    async () => (await read()).events, exec)
   void refresh()
 }
 

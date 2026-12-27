@@ -10,8 +10,8 @@ import type { Action, Report, Shown } from './report.ts'
 import type { Assets, Result } from './page.ts'
 import type { Ran } from './task.ts'
 import {
-  ACTIONS, LABELS, applies, argsOf, asTicks, commandLine, confirms, decidable, parseReport, parseShow, question,
-  startNote, takesText, tickedOf, withTick, yesOf,
+  ACTIONS, LABELS, applies, argsOf, asTicks, commandLine, confirms, decidable, parseReport, parseShow, prIn, prStays,
+  question, startNote, takesText, tickedOf, withTick, yesOf,
 } from './report.ts'
 import { esc, markdownOf, notice, page } from './page.ts'
 import { execTask } from './task.ts'
@@ -38,9 +38,9 @@ const validId = (id: string): boolean => /^\d{1,9}$/.test(id)
 const output = (r: Ran): string => 'reason' in r ? r.reason : `${r.stdout}${r.stderr}`.trim()
 
 // Registers the command taskHub.task.decide. `cards` gives the board's cards as last read, in the view's order; `refresh` reads the board
-// again from GitHub (the refresh button's); `taskCli` runs `task` (src/task.ts execTask; a fake one in tests).
+// again from GitHub (the refresh button's); `events` reads events.jsonl; `taskCli` runs `task` (src/task.ts execTask; a fake one in tests).
 export const registerDecide = (context: vscode.ExtensionContext, cards: () => Card[], refresh: () => Promise<void>,
-  taskCli: Exec = execTask): void => {
+  events: () => Promise<string>, taskCli: Exec = execTask): void => {
   const open = new Map<string, Open>()
   const media = vscode.Uri.joinPath(context.extensionUri, 'media')
 
@@ -207,7 +207,9 @@ export const registerDecide = (context: vscode.ExtensionContext, cards: () => Ca
       }
       const line = commandLine(action, given)
       const yes = yesOf(action)
-      const answer = await vscode.window.showWarningMessage(question(action, given, card.title), { modal: true, detail: line }, yes)
+      const stays = action === 'cancel' ? prStays(card.status, prIn(await events().catch(() => ''), given)) : ''
+      const answer = await vscode.window.showWarningMessage(question(action, given, card.title),
+        { modal: true, detail: stays ? `${line}\n\n${stays}` : line }, yes)
       if (answer !== yes) return
       const ran = await taskCli(argsOf(action, given), ACTION_MS).catch((e: unknown) => ({ reason: String(e) }))
       const ok = 'exitCode' in ran && ran.exitCode === 0

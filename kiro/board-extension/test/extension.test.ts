@@ -1555,7 +1555,7 @@ test('始める・取り消す: 行のボタンは Backlog と Blocked のカー
       choices: ['始める'] }])
     b.seen.answers.push(undefined)
     await b.seen.commands.get('taskHub.task.cancel')!('110')
-    assert.equal(b.seen.asked[1].detail, 'task done 110')
+    assert.match(b.seen.asked[1].detail, /^task done 110\n\nPR があれば/)
     assert.deepEqual(task.calls, [])
     // a card of another column is not asked about, and nothing runs
     for (const [cmd, id] of [['start', '75'], ['start', '110'], ['cancel', '75'], ['cancel', '111'], ['start', '999']]) {
@@ -1576,6 +1576,43 @@ test('始める・取り消す: 行のボタンは Backlog と Blocked のカー
     await b.seen.commands.get('taskHub.task.cancel')!('110')
     assert.deepEqual(task.calls[1], { args: ['done', '110'], ms: 300_000 })
     assert.match(b.seen.messages.at(-1), /^#110 取り消す: 済み/)
+  } finally {
+    b.stop()
+  }
+})
+
+// `task done` closes the Issue and never the PR: whoever cancels must know the PR stays.
+test('取り消す: PR のあるカードは、PR が残ることと番号とリンクを確かめで言う。PR のない Backlog は今のまま', async () => {
+  const pr = 'https://github.com/jyoka/aica/pull/41'
+  const line = (e: object) => JSON.stringify({ time: '2026-10-04T09:55:00Z', ...e }) + '\n'
+  let events: string | Error = line({ id: '110', event: 'Blocked', reason: '判断が要る', pr })
+  const task = fakeTask(() => showOf('110', 'Blocked', ''))
+  const b = start(listRun, async () => {
+    if (events instanceof Error) throw events
+    return { events, metrics: '', ini: '' }
+  }, memento(), task.exec)
+  const asked = async (id: string) => {
+    b.seen.answers.push(undefined) // Esc
+    await b.seen.commands.get('taskHub.task.cancel')!(id)
+    return b.seen.asked.at(-1)
+  }
+  try {
+    await b.refresh()
+    const known = await asked('110')
+    assert.equal(known.text, '#110 画面, 検索 を取り消しますか?')
+    assert.equal(known.detail, `task done 110\n\nPR #41 は閉じません。開いている PR は、開いたまま GitHub に残ります。要らなければ GitHub で閉じてください。\n${pr}`)
+    assert.equal((await asked('64')).detail, 'task done 64') // Backlog, no PR
+    // not known here (the run was on another machine, or the file cannot be read): Blocked may have a PR
+    for (const none of ['', new Error('EACCES')]) {
+      events = none
+      assert.equal((await asked('110')).detail, 'task done 110\n\nPR があれば、閉じずに残ります。要らなければ GitHub で閉じてください。')
+      assert.equal((await asked('64')).detail, 'task done 64')
+    }
+    assert.deepEqual(task.calls, []) // nothing asked of GitHub to know the PR
+    events = line({ id: '110', event: 'Blocked', pr })
+    b.seen.answers.push('取り消す')
+    await b.seen.commands.get('taskHub.task.cancel')!('110')
+    assert.deepEqual(task.calls, [{ args: ['done', '110'], ms: 300_000 }])
   } finally {
     b.stop()
   }

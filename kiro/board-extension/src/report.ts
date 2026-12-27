@@ -2,6 +2,7 @@
 // into the parts the view shows (the format is docs/task-format.md's; task-gpui's gpui/src/report.rs splits a report
 // that keeps to it the same way), which actions a card's status allows, and the Please review ticks kept on this machine.
 import { base } from '../../../claude/task-board/hooks/parse.ts'
+import { jsonLines, prLabel } from '../../../claude/task-board/hooks/panel.ts'
 
 export const REPORT_MARK = '<!-- task-hub report -->'
 export const REPLAN_MARK = '<!-- task-hub replan -->'
@@ -272,6 +273,24 @@ export const applies = (action: Action, status: string, pr: string): boolean => 
 // Whether the view draws the button at all: Retry and Finish only where they apply, the others always (disabled if not).
 export const shows = (action: Action, status: string, pr: string): boolean =>
   (action !== 'retry' && action !== 'finish') || applies(action, status, pr)
+
+// The card's PR as events.jsonl last named it, '' when it does not (the card has none, or it ran on another machine).
+// A `reverted` event names the revert's PR, not the card's.
+export const prIn = (events: string, id: string): string => {
+  let pr = ''
+  for (const e of jsonLines(events)) {
+    if (e.id !== id || e.event === 'reverted') continue
+    const url = str(e.pr) || str(obj(e.digest).pr)
+    if (/^https:\/\/\S+\/pull\/\d+$/.test(url)) pr = url
+  }
+  return pr
+}
+// What Cancel's confirmation says of the PR: `task done` never closes it. events.jsonl does not say whether the PR is
+// still open (it may have been closed on GitHub), so the text does not claim it. A Backlog card without a known PR has
+// none to speak of; a Blocked one may have a PR this machine does not know.
+export const prStays = (status: string, pr: string): string =>
+  pr !== '' ? `${prLabel(pr)} は閉じません。開いている PR は、開いたまま GitHub に残ります。要らなければ GitHub で閉じてください。\n${pr}`
+  : base(status) === 'Blocked' ? 'PR があれば、閉じずに残ります。要らなければ GitHub で閉じてください。' : ''
 
 // What `task start` printed, as one line: it exits 0 also when the card only became Ready (a card it waits for is not
 // done yet, or the slots are full) or was already running; only `status: In progress` means it started.
