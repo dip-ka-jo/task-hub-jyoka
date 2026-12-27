@@ -780,6 +780,9 @@ const until = async (cond: () => boolean, ms = 5000) => {
     await new Promise(r => setTimeout(r, 25))
   }
 }
+// Waits for both sides of a diff: they are read at the same time, and either one may be open first.
+const bothOpen = (b: ReturnType<typeof start>, left: any, right: any) =>
+  until(() => [left, right].every(u => b.seen.docs.has(u.toString())))
 const cardNode = (b: ReturnType<typeof start>, id: string) => {
   const groups = b.provider().getChildren()
   return groups.flatMap((gr: any) => b.provider().getChildren(gr)).find((n: any) => n.task === id)
@@ -893,7 +896,7 @@ test('変更: base との分かれ目から今の worktree まで(コミット�
         await until(() => b.seen.executed.filter(e => e[0] === 'vscode.diff').length > 0 &&
           b.seen.executed.at(-1)![1].path.endsWith(`/${label}`))
         const [, left, right, title, options] = b.seen.executed.at(-1)!
-        await Promise.all([left, right].map(u => until(() => b.seen.docs.has(u.toString()))))
+        await bothOpen(b, left, right)
         return { left: left.toString(), right: right.toString(), title, options,
           base: b.seen.docs.get(left.toString()).text, now: b.seen.docs.get(right.toString()).text }
       }
@@ -1002,7 +1005,7 @@ test('変更: base ではディレクトリだったパスがファイルにな�
       b.seen.pickers[0].accept('dir')
       await until(() => b.seen.executed.some(e => e[0] === 'vscode.diff'))
       const [, left, right] = b.seen.executed.find(e => e[0] === 'vscode.diff')!
-      await until(() => b.seen.docs.has(right.toString()))
+      await bothOpen(b, left, right)
       assert.deepEqual([b.seen.docs.get(left.toString()).text, b.seen.docs.get(right.toString()).text], ['', 'now a file\n'])
     } finally {
       b.stop()
@@ -1072,7 +1075,7 @@ test('変更: 別のカードの変更を開いても、開いている差分の
       b.seen.pickers[0].accept('a.txt')
       await until(() => b.seen.executed.some(e => e[0] === 'vscode.diff'))
       const [, left, right] = b.seen.executed.find(e => e[0] === 'vscode.diff')!
-      await until(() => b.seen.docs.has(right.toString()))
+      await bothOpen(b, left, right)
       // task 901 now has a run of its own with another worktree; its list replaces the open picker, not the tabs
       const other = join(home, 'wt901')
       g(join(home, '.local', 'share', 'task-hub', 'repos', 'jyoka', 'demo'), 'worktree', 'add', '-q', '-b', 'task/901', other, 'origin/main')
