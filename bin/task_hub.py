@@ -224,7 +224,7 @@ INSTALL_MANIFEST = STATE / "install-manifest.json"  # kiro/install.sh's record o
 RUN_KEYS = ["repo", "title", "agent", "base", "branch", "started", "pid", "workspace", "tab", "worktree", "log", "pr",
             "research", "stage", "link", "link_project", "agent_pid", "agent_started", "head", "snap", "review_attempt",
             "interrupted", "resumes", "resumed", "resume_stage", "resumed_at", "session", "session_role", "budget",
-            "paid_api", "over_budget", "limit_until", "limit_agent", "limit_waits", "resume_why"]
+            "paid_api", "over_budget", "limit_until", "limit_agent", "limit_waits", "resume_why", "comments_since"]
 # stage: where the run is (docs/design.md); never on GitHub or in EVENTS.
 # link: the team's Issue (`task share`) as launch read it, so finish adds its Closes without asking GitHub again.
 # agent_pid, agent_started: the agent running now (its own process group, agent_process), so what is left of it can be
@@ -242,7 +242,8 @@ RUN_KEYS = ["repo", "title", "agent", "base", "branch", "started", "pid", "works
 # limit_until: when the run, stopped at its agent's usage limit, goes on from its stage (an ISO time with its offset;
 # empty once it is on its way again), limit_agent: the agent whose limit it was, limit_waits: how often this run
 # waited for a limit (MAX_LIMIT_WAITS). resume_why: why limit_relaunch started it again, for the next `_run` to tell
-# its agent (read and emptied with resume_stage; empty: interrupted says why)
+# its agent (read and emptied with resume_stage; empty: interrupted says why). comments_since: where launch began
+# reading the people's comments for this run's prompt, so a start whose `_run` never began (never_ran) passes them on
 RUN_FRESH = ("agent_pid", "agent_started", "head", "snap", "review_attempt", "interrupted", "resumes", "resumed",
              "resume_stage", "resumed_at", "session", "session_role", "over_budget", "limit_until", "limit_agent",
              "limit_waits", "resume_why")
@@ -2535,8 +2536,10 @@ def launch(t):
     t["stage"] = "preparing"
     prompt_file(t).parent.mkdir(parents=True, exist_ok=True)
     i = issue(t)
-    # a re-run: since this machine's last start, or the last report (the run was on another machine); a first run, none
-    since = earlier.get("started") or i["reported"]
+    # a re-run: since this machine's last start, or the last report (the run was on another machine); a first run, none.
+    # A start whose `_run` never began (its move to In progress timed out) told no one: from where that start read
+    since = (earlier.get("comments_since", "") if never_ran(earlier) else earlier.get("started")) or i["reported"]
+    t["comments_since"] = since
     comments = comments_text(human_comments({**t, "pr": earlier.get("pr", "")}, since)) if since else ""
     t["research"] = "yes" if i["research"] else ""
     write_rules(t, wt, i["body"])
@@ -2679,12 +2682,23 @@ def stopped_reason(t, why):
     return f"the run stopped unexpectedly; {why}"
 
 
-def relaunch(t):
+def never_ran(t):
+    """A run record whose `_run` never began: launched, its pid never recorded, and not resumed yet. Its start timed
+    out on GitHub (sync), so its agent never ran: starting it again is no resume (MAX_RESUMES), and its people's
+    comments are still to be told (launch)."""
+    return t.get("stage") == "preparing" and not t.get("pid") and not t.get("resumed_at")
+
+
+def relaunch(t, counted=True):
     """Start a run that stopped unexpectedly again, once, from its stage. The caller holds launch_lock and has
-    checked that the run is not alive, as for launch and launch_fix: then no one else writes its record."""
+    checked that the run is not alive, as for launch and launch_fix: then no one else writes its record.
+    counted: False for a run whose agent never ran (never_ran), which keeps its one resume."""
     stop_left_agent(t)
     why = t.get("interrupted") or "the run process is gone"
-    note_resume(t, t["stage"], why)
+    if counted:
+        note_resume(t, t["stage"], why)
+    else:
+        t["interrupted"] = why
     t.update(resume_stage=t["stage"], resumed_at=now(), pid="")
     save_run(t)
     emit(t, "resumed", stage=t["stage"], reason=why)
@@ -6688,7 +6702,7 @@ def sync(started_here=False):
                     report_comment(t, blocked=reason)
                     set_status(t, BLOCKED, reason=reason)
             elif before == IN_PROGRESS and not alive(t):
-                why = resumable(t) if t.get("started") else "no run here"
+                why = resumable(t, counted=not never_ran(t)) if t.get("started") else "no run here"
                 why = why and f"not resumed: {why}"
                 if not why:  # once (MAX_RESUMES): it goes on from its stage, and the card stays In progress
                     with launch_lock(t["id"]) as mine:
@@ -6697,11 +6711,11 @@ def sync(started_here=False):
                         # board was read (it finished, or another task-hub resumed it): the next check decides
                         if not mine or alive(run_) or any(run_.get(k) != t.get(k) for k in ("stage", "resumes", "pid")):
                             continue
-                        why = resumable(run_)  # again, now that no one else can start it
+                        why = resumable(run_, counted=not never_ran(run_))  # again, now that no one else can start it
                         why = why and f"not resumed: {why}"
                         if not why:
                             try:
-                                relaunch(run_)
+                                relaunch(run_, counted=not never_ran(run_))
                                 lines.append(f"resumed: task {t['id']} at {run_['resume_stage']} "
                                              f"({run_['interrupted']}), once")
                                 continue

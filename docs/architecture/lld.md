@@ -830,7 +830,7 @@ sequenceDiagram
 |---|---|---|---|
 | `~/.config/task-hub/config.ini` | 人、インストーラ | すべて | INI(`[board]`、`[runner]`、`[agents]`、`[resume]`(再開のときのエージェントのコマンド。なければ `[agents]`)、`[env]`、`[setup]`、`[balance]`(有料 API の名前ごとの残高の確認のコマンド)、`[check]`、`[ide]`、`[notify]`(`events`、`ntfy`、`ntfy_token`)、`[share]`、`[intake]`(`topic`、`secret`、`repo`)、`[triggers]`、`[autopilot]`(`repos`)、`[sandbox]`、`[digest]`(`at`))。`[share]` は `task share` の共有先ごとのチームの Project、`<repo>.title`、`<repo>.field.<欄>`、`status.<列>`、`<repo>.status.<列>`([usage.md](../usage.md#チームのボードに出すtask-share))。`[runner] parallel` は同時に動かすタスクの数(既定 5、1 未満や数でない値は `sync` の前に `fail`)。`[runner] fallback` は、カードのエージェントの `[check]` が失敗したときに順に試すエージェント(`fallback_agents`。`[agents]` にない名前は開始の失敗)。代わりで始めた実行は、実行の記録の `agent` だけが代わりになり、カードの Agent 欄は変えない。`[runner] limit_resume` は利用の上限で止まった実行を時刻のあとに再開するか(`on` が既定、`off`。ほかの値は `sync` の前に `fail`)。`[runner] reviewer` と `replanner` は `helper_agent` が読む(`off` か空はなし、`agent` はカードのエージェント、ほかはその名前)。`reviewer` だけは省略すると `DEFAULT_REVIEWER`(`agent`)で、自動レビューが既定で入る。`config()` の既定の値には入れず、省略と空を分ける |
 | `bin/__pycache__/task_hub.cpython-<版>.pyc`(clone の中) | Python の import(`bin/task` が `task_hub.py` を読み込むとき。書けなければ書かない) | Python の import(`task_hub.py` の更新時刻と大きさが同じときだけ使う) | `task_hub.py` のバイトコード。git は無視する(`.gitignore`)。消してもよい(次の `task` が作り直す) |
-| `state/runs/<id>.json` | `launch`、`task _run`(順番に)、`relaunch`(実行が生きていないとき)、`cleanup` が消す | すべて(Kiro の拡張は `worktree`、`base`、`branch`、`log`、`repo` を読む) | JSON(`RUN_KEYS`)。`link` は共有先の Issue、`link_project` は共有時に選んだ Project(古い記録では空)。`agent_pid`、`agent_started`(`started` と同じ形の UTC)、`head`、`snap`、`review_attempt`、`interrupted`、`resumes`(数の文字列)、`resumed`、`resume_stage`、`resumed_at`、`session`、`session_role` は 1 章の表のとおり。`budget` は Goal の `Budget` の予算(`{"tokens": 3000000, "seconds": 7200, "cost": 5.0}` のような辞書。なければ空)、`paid_api` は `paid api:` の名前(空白区切り)、`over_budget` は出来事 `over budget` を出した測るもの(空白区切り)。`limit_until`、`limit_agent`、`limit_waits`、`resume_why` は 1 章の表のとおり。古い記録にない欄は空として読む。task-rs は知らない欄を読み飛ばす(task-rs の `alive` は `resumed_at` を見ないので、再開の直後の数秒は「動いていない」と出る。表示だけ) |
+| `state/runs/<id>.json` | `launch`、`task _run`(順番に)、`relaunch`(実行が生きていないとき)、`cleanup` が消す | すべて(Kiro の拡張は `worktree`、`base`、`branch`、`log`、`repo` を読む) | JSON(`RUN_KEYS`)。`link` は共有先の Issue、`link_project` は共有時に選んだ Project(古い記録では空)。`agent_pid`、`agent_started`(`started` と同じ形の UTC)、`head`、`snap`、`review_attempt`、`interrupted`、`resumes`(数の文字列)、`resumed`、`resume_stage`、`resumed_at`、`session`、`session_role` は 1 章の表のとおり。`budget` は Goal の `Budget` の予算(`{"tokens": 3000000, "seconds": 7200, "cost": 5.0}` のような辞書。なければ空)、`paid_api` は `paid api:` の名前(空白区切り)、`over_budget` は出来事 `over budget` を出した測るもの(空白区切り)。`limit_until`、`limit_agent`、`limit_waits`、`resume_why` は 1 章の表のとおり。`comments_since` は `launch` が人のコメントを読み始めた時刻(`task _run` が始まらなかった開始のあと、次の開始が同じ所から読む)。古い記録にない欄は空として読む。task-rs は知らない欄を読み飛ばす(task-rs の `alive` は `resumed_at` を見ないので、再開の直後の数秒は「動いていない」と出る。表示だけ) |
 | `state/runs/<id>.lock` | `launch_lock`(中身は空。ロックだけに使う)、`cleanup` が消す | `launch_lock` | 空のファイル |
 | `state/limits/<エージェント>.json` | `note_limit`(`limit_stop`、replanner の上限。もっと遅い時刻がすでにあれば書かない) | `agent_limits`(`tasks()`、`task list`、`task`) | JSON `{"until": "2026-10-28T07:42:00+09:00", "said": "<エージェントの言った 1 行>"}`。時刻を過ぎたものは読まないだけで、消さない。task-rs は読まない |
 | `state/runs/<id>.groups/<番号>` | `worker/group-shell`(エージェントのツールのコマンドを始めるとき。コマンドが終わっても残る)。`stop_left_commands` と `cleanup` がフォルダごと消す | `stop_left_commands`(エージェントを起動する前) | テキスト 1 行。ファイルの名前はコマンドのプロセスグループの番号、中身はグループの先頭の開始時刻(`LC_ALL=C ps -o lstart`)。task-rs は読まない(`runs/` の更新時刻を見るだけ) |
@@ -1131,7 +1131,10 @@ GitHub と話す呼び出しは `run(..., timeout=)` で時間を区切ります
 - `watch` は `RuntimeError` として受け、1 行の `error: ...` を出して次の回に進みます
 - 書き込みは済んでいるかもしれないので、すぐにやり直しません。`gh()` の `finally` は時間切れでも `board-cache.stale` を
   書くので、次の回はボードを読み直します。開始の中の時間切れ(`NetTimeout`)はカードを Blocked にしません。
-  Status が動いていても、2 分の猶予(`alive`)のあとは、いつもの止まった実行の扱い(1 回の再開、なければ Blocked)になります
+  Status が動いていても、2 分の猶予(`alive`)のあとは、いつもの止まった実行の扱いになります。ただし `task _run` が
+  始まらなかった記録(`never_ran`: 段階が `preparing`、`pid` が空、まだ再開していない)は、エージェントが動いていないので、
+  始め直しても 1 回の再開(`MAX_RESUMES`)に数えません。Status が動かなかったときは次の回にもう一度 `launch` します。
+  そのとき人のコメントは、止まった開始が読み始めた所(`comments_since`)から読むので、答えが落ちません
 
 | 時間制限を付けた | 付けない | 理由 |
 |---|---|---|
@@ -1260,7 +1263,9 @@ GitHub と話す呼び出しは `run(..., timeout=)` で時間を区切ります
     代わりは使わない。代わりで始めても、カードの Agent 欄は変えない
 31. 返事のない `gh` や、GitHub へつなぐ `git` は `NET_SECONDS` で止まり、子も孫も残らず、`task watch` は 1 行の `error:` を出して次の回に進む。
     時間切れの書き込みはすぐやり直さず、カードを Blocked にも二重に始めもしない(`test_watch_goes_on_when_gh_never_answers`、
-    `test_a_write_that_timed_out_is_not_done_twice`)
+    `test_a_write_that_timed_out_is_not_done_twice`)。`task _run` が始まらなかった開始は、再開の回数を使わず
+    (`test_a_start_that_timed_out_after_reaching_github_is_no_resume`)、人のコメントを次の開始に渡す
+    (`test_a_start_that_timed_out_keeps_the_comments_for_the_next_start`)
 32. 作業メモ `.task-notes.md` は、コミット、PR、Issue、通知、reviewer のプロンプトと worktree のどれにも出ない。レビューの前後で
     中身は変わらず、レビュー中に止まっても残る。ない、空、壊れた文字、`NOTES_LIMIT` より大きいメモでも再開は進む。
     メモは再開のプロンプトと、レポートなしで終わった実行の次の開始のプロンプトに入り、レポートがある実行の終わりに消える

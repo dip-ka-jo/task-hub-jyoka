@@ -1850,6 +1850,56 @@ os.execv(real, [real, *sys.argv[1:]])
         self.assertEqual(self.status(tid), "In progress")  # and not blocked for the lost answer: the run record's
         self.assertEqual(len(self.agent_calls()), 0)  # two minutes of grace, then a resume or a Blocked with its own why
 
+    def aborted_start(self, tid, after):
+        """Start the Ready card with the move to In progress hanging (after: it reached GitHub first), then let
+        alive()'s two minutes of grace pass. Returns the run record as the aborted start left it."""
+        self.hanging_gh("item-edit", after=after)
+        self.env["TASK_WATCH_ONCE"] = "1"
+        r = subprocess.run([str(BIN), "watch"], env=self.env, capture_output=True, text=True, timeout=60,
+                           stdin=subprocess.DEVNULL)
+        self.assertIn("timed out after 2s", r.stdout)
+        pids = self.hung_pids()
+        self.wait_for(lambda: all(process_gone(p) for p in pids), what=lambda: f"hung gh {pids} to be gone")
+        self.env["TASK_GH"] = str(self.root / "gh")  # GitHub answers again
+        record = json.loads(self.run_file(tid).read_text())
+        self.assertEqual((record["stage"], record["pid"]), ("preparing", ""))  # its `_run` never began
+        record["started"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 200))
+        self.run_file(tid).write_text(json.dumps(record))
+        return record
+
+    def test_a_start_that_timed_out_keeps_the_comments_for_the_next_start(self):
+        tid = self.new("blocked")
+        self.task("start", tid)
+        self.assertEqual(self.wait(tid), "Blocked")
+        self.wait_ended(tid)
+        record = json.loads(self.run_file(tid).read_text())
+        record["started"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 600))
+        self.run_file(tid).write_text(json.dumps(record))  # the earlier run, well before the answer
+        db = self.gh()
+        db["issues"][tid]["body"] = "Say hello. MODE:ok"
+        db["issues"][tid]["comments"].append(  # the answer: after the earlier run, before the aborted start
+            {"body": "The test key is in the vault.", "user": {"login": "jyoka", "type": "User"},
+             "createdAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 400))})
+        self.save_db(db)
+        self.move(tid, "Ready")
+        self.aborted_start(tid, after=False)
+        self.assertEqual(self.status(tid), "Ready")  # the move never reached GitHub
+        self.task()
+        self.assertEqual(self.wait(tid), "In review", self.comments(tid)[-1])
+        prompt = self.agent_calls()[-1]["prompt"]
+        self.assertIn("# Comments since the earlier run", prompt)
+        self.assertIn("> The test key is in the vault.", prompt)
+
+    def test_a_start_that_timed_out_after_reaching_github_is_no_resume(self):
+        tid = self.new()
+        self.move(tid, "Ready")
+        self.aborted_start(tid, after=True)
+        self.assertEqual(self.status(tid), "In progress")  # the move did reach GitHub
+        out = self.task()
+        self.assertIn(f"resumed: task {tid} at preparing", out)
+        self.assertEqual(self.wait(tid), "In review", self.comments(tid)[-1])
+        self.assertEqual(json.loads(self.run_file(tid).read_text())["resumes"], "")  # its agent never ran: not counted
+
     # --- choosing ---
 
     def test_start_without_id_takes_the_only_candidate(self):
