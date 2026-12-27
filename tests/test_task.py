@@ -3780,8 +3780,12 @@ os.execv(real, [real, *sys.argv[1:]])
         return task
 
     def list_watch(self, between, terminal):
-        """Run `task list --watch` in this process until Ctrl-C; between[i]() runs in the i-th sleep."""
+        """Run `task list --watch` in this process until Ctrl-C; between[i]() runs in the i-th sleep.
+
+        Only the watch's own sleeps count: task.time is the real time module, so the short sleeps in which
+        subprocess waits for a child that is slow to exit come here too, and they really sleep."""
         task = self.load_bin()
+        real_sleep = time.sleep
 
         class Stdout(io.StringIO):
             def isatty(self):
@@ -3790,6 +3794,8 @@ os.execv(real, [real, *sys.argv[1:]])
         sleeps = []
 
         def sleep(seconds):
+            if seconds < 1:  # not "!= WATCH_SECONDS": a watch that sleeps for the wrong time must fail below
+                return real_sleep(seconds)
             sleeps.append(seconds)
             if len(sleeps) > len(between):
                 raise KeyboardInterrupt
