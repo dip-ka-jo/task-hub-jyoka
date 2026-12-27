@@ -15,7 +15,8 @@ On an Apple Silicon Mac you can [install the binary](#install-the-binary-mac) in
 Linux needs Vulkan (Wayland or X11). Linux has been tried in full; macOS only as far as building and opening the
 window. For macOS and Windows see [below](#macos-and-windows).
 The window shows the board, the selected card's details and the latest events,
-and redraws within a second when task-hub changes the local files.
+and redraws within a second when task-hub changes the local files. The details leave out the rows without a value
+(agent, base, worktree, PR, started, waits for); the status and repo always show.
 
 | Key | Does |
 |---|---|
