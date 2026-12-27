@@ -296,6 +296,8 @@ sequenceDiagram
 
 ### `task help`
 
+実装では `send-back` を足した 5 つにしました(#168)。今の文は `bin/task_hub.py` の `SHORT_HELP` が正です。下は設計のときの案です。
+
 ```
 task-hub: AI agents work the cards on your board; you decide what starts and what goes in.
 In Kiro, say it in the chat instead: "make this a task", "start #12", "what needs me?"

@@ -249,11 +249,15 @@ flowchart LR
 | `task update` | `cmd_update`、`restart_watch`、`copy_kiro`、`kiro_extension`。かんたんセットアップで入れた clone は `update_by_installer`(新しい版のインストーラを動かし、拡張もそのインストーラが入れる。最新の版なら `kiro_extension` だけ) | なし(origin のタグを読む)。拡張が古い IDE があるときだけ `gh release download` | LIB を新しい版に、Kiro のフックとワークフローのコピー、IDE のボードの拡張 |
 | `task _kiro-extension [--install-missing]` | `cmd_kiro_extension`、`kiro_extension_run`、`kiro_extension`(内部用。`--install-missing` は、かんたんセットアップの `kiro/install.sh` と `windows/install.ps1` の 9 の段階が付ける。`task update` は付けない) | 同上 | IDE のボードの拡張(この clone の版) |
 | `task feedback` | `cmd_feedback`、`open_in_browser` | なし(ブラウザで Issue の画面を開くだけ) | なし |
+| `task help [--all]`(`-h`、`--help` も同じ) | `main`。既定は `SHORT_HELP`(最初に覚える 5 つ)、`--all` は `COMMANDS` の `_` で始まらない全部 | なし | なし |
 | `task _run <id>` | `cmd_run` | 3.3 の図 | runs、logs、metrics、events |
 | `task _fix <id> <base>` | `cmd_fix`、`fix_conflicts`、`build_fix_prompt`(`launch_fix` が起動) | `issue`(Goal)、git push、Issue にコメント、Blocked のときだけ Status | runs、logs、events |
 
 新しいコマンドは `COMMANDS` の表に `名前: (関数, 位置引数, フラグ, 使い方)` を 1 行足し、`cmd_<名前>(a)` を書きます。
+`task help --all` には自動で出ます。`task help` の 5 つ(`SHORT_HELP`)には足しません。
 引数の解析、`--help`、エラーの形(`error:` と `help:` を stdout)は `main` が共通で行います。
+知らないコマンドのエラーの `unknown command` と `commands: ` は変えません。`windows/install.ps1` と `windows/doctor.ps1` が、
+古い版の task-hub をこの文で見分けるためです。
 
 ## 4. 主な流れ
 

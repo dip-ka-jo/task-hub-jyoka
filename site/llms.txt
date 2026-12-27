@@ -61,7 +61,7 @@ Commands for the first day:
 - `task watch`: start Ready cards on their own, every minute
 - `task show <id>`: read the report and the verdict
 - `task log <id>`: see the end of the run's output on this machine (`--full` for all of it)
-- `task help`: see every flag
+- `task help`: see the five commands to know first (`--all` for every command and flag)
 
 ## Compare
 
