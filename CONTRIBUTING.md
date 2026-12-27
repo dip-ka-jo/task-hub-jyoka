@@ -127,6 +127,7 @@ python3 -m unittest tests.test_task.TaskTest.test_version -v
 | `tests/test_brand.py` | 伝え方の土台([docs/brand.md](docs/brand.md)): 1 文が README の太字、brand.md、バナーで同じ。`tokens.css` の意味の色のコントラスト比が 4.5 以上(`python3 tests/test_brand.py --table` で表を出す)。README に運営者の私的な名前が出ない。README の構成(見出しの順がこの文書の「README の構成」の表と同じ、バナーと動く画像の置き方、特長の表の 4 枚とリンク先、alt、長さ) |
 | `tests/test_site.py` | LP([site/README.md](site/README.md)): ブラウザを使わずに読む。リンクと画像の先があり、外から読み込まず、`prefers-reduced-motion` で動かない作り。1 文、機能のカード 8 枚、8 つの層が brand.md と同じ。運営者の私的な名前が出ない |
 | `tests/test_media.py` | `assets/media/` の画像([docs/media.md](docs/media.md)): 全部あり、大きさが上限の内で、写る文字とメタデータに運営者のボード、手元のパス、日付、メールアドレスがない。画像の元の架空のカードが、2 回動かして同じ文字になる |
+| `tests/test_docs.py` | セットアップの docs: 新しい `config.ini` に入る `[merge] queue = on` で起きること(マージ、競合、revert、やめ方)と、マージキューへのリンクがある。リンクの先のファイルと見出しがある |
 | `tests/test_ci.py` | CI で動かすテストの決め方(`tests/ci/scope.py`): docs だけの変更が docs と数えられ、ほかのファイルが 1 つでもあれば全部になる。workflow の必須のジョブが、docs だけでも名前を変えずに結果を返す作り |
 | `tests/test_bench.py` | `tests/bench.py` が本物の HOME に触れず、`gh` を呼ばずに表と合否を出すこと |
 | `tests/test_durable_bench.py` | `tests/durable_bench.py` の 63 回の試行の組み合わせと、`--report` の表(モデルは呼ばない) |
@@ -168,7 +169,7 @@ task-hub とエージェントが読むプロンプトと指示で、テスト�
 docs だけのときに動くもの:
 
 - `macos / test`: docs を読むテスト(`python3 tests/ci/scope.py --tests` の名前。README のコマンドの表、
-  `test_brand`、`test_site`、`test_media`、docs の図や例を読むテスト)と、差分の空白の確認
+  `test_brand`、`test_site`、`test_media`、`test_docs`、docs の図や例を読むテスト)と、差分の空白の確認
 - `windows / test`、`windows / standard-user`: docs を読むテストはないので、判定だけして通ります
 
 ジョブの名前(`test`、`standard-user`)は変わりません。止めるのはジョブの中のステップだけです。
