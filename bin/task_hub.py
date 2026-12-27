@@ -938,11 +938,27 @@ def review_mode():
     return mode
 
 
+def without_fences(text):
+    """text without its fenced code blocks (a pasted example is no setting), as CommonMark reads them: a fence is 3 or
+    more ` or ~ after at most 3 spaces (a ` fence's info has no `), closed by at least as many of the same character
+    alone on a line, or by the end of the text."""
+    kept, fence = [], ""
+    for line in text.split("\n"):
+        m = re.match(r" {0,3}(`{3,}|~{3,})(.*)$", line)
+        if fence:
+            if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence) and not m.group(2).strip():
+                fence = ""
+        elif m and not (m.group(1)[0] == "`" and "`" in m.group(2)):
+            fence = m.group(1)
+        else:
+            kept.append(line)
+    return "\n".join(kept)
+
+
 def goal_setting(body, key, values):
     """The value of the Goal's `<key>: <value>` line for one of values, lowercased; "" when it has none. A value not
     in values counts as no line: the card follows [runner], as it did before the line was written."""
-    text = re.sub(r"(?ms)^[ \t]*(```|~~~).*?^[ \t]*\1[^\n]*$", "", body or "")  # fenced code: examples, not settings
-    found = re.search(GOAL_SETTING.format(key=key, values="|".join(values)), text)
+    found = re.search(GOAL_SETTING.format(key=key, values="|".join(values)), without_fences(body or ""))
     return found.group(1).lower() if found else ""
 
 

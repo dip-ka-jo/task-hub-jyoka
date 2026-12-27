@@ -128,7 +128,8 @@ Readiness: require
 | `Readiness:` | `off` / `warn` / `require` | 始める前に `task check` の GO を求めるか([Ready の前の確かめ](#ready-の前の確かめtask-check))。`require` なら、オートパイロットも GO がないと Ready に移しません |
 
 - 書き方の揺れは `Autopilot: off` と同じに扱います(箇条書き、強調、大文字と小文字、終わりの句点)。全角のコロン
-  (`Readiness：require`)でも効きます。コードブロック(` ``` ` で囲んだ所)の中の行は、例として扱い、数えません
+  (`Readiness：require`)でも効きます。コードブロック(` ``` ` や `~~~` で囲んだ所)の中の `Review:`・`Readiness:` の行は、例として扱い、数えません
+  (`Autopilot: off` は、止める向きなので、コードブロックの中でも効きます)
 - `Readiness:` は門を厳しくするだけです(`off` < `warn` < `require`)。`[runner] readiness = require` のとき、
   `Readiness: off` の行があっても GO を求めます。Issue を編集できる人ならだれでも行を書けるので、緩める向きには効かせません
 - 行がないカードは `[runner]` の設定のままです。知らない値(`Review: fish`)の行も、ないものとして扱います

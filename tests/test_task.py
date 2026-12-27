@@ -10721,17 +10721,30 @@ os.execv(real, [real, *sys.argv[1:]])
 
     def test_a_readiness_off_line_does_not_loosen_require(self):
         self.write_config(readiness="require")
-        loose, fenced, held = self.new("ok", "loose"), self.new("ok", "fenced"), self.new("ok READY=go", "held")
+        loose, plain, held = self.new("ok", "loose"), self.new("ok", "plain"), self.new("ok READY=go", "held")
         self.add_goal_line(loose, "Readiness: off")  # only tightens: anyone who can edit the Issue could write it
         self.add_goal_line(held, "Readiness: warn")
-        for t in (loose, fenced, held):
+        for t in (loose, plain, held):
             self.move(t, "Ready")
         self.task()
-        for t in (loose, fenced, held):
+        for t in (loose, plain, held):
             self.assertEqual(self.status(t), "Ready")
         self.task("check", held)
         self.task()
         self.assertEqual(self.wait(held), "In review")
+
+    def test_settings_in_fenced_code_are_left_out_as_commonmark_reads_fences(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("th", BIN.parent / "task_hub.py")
+        th = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(th)
+        read = lambda body: th.goal_setting(body, "readiness", ("off", "warn", "require"))
+        self.assertEqual(read("```x``` is inline code\nReadiness: require"), "require")
+        self.assertEqual(read("````md\n```\nReadiness: off\n```\n````\nReadiness: require"), "require")
+        self.assertEqual(read("~~~\nReadiness: require\n~~~\nok"), "")
+        self.assertEqual(read("```\nnever closed\nReadiness: require"), "")  # code to the end
+        self.assertEqual(read("    ```\nReadiness: require"), "require")  # indented 4: no fence
+        self.assertEqual(read("- a\n  ```\n  Readiness: off\n  ```\nReadiness: warn"), "warn")
 
     def test_a_readiness_line_with_a_full_width_colon_counts_and_one_in_a_code_block_does_not(self):
         self.write_config()
