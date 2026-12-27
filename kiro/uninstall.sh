@@ -242,6 +242,6 @@ if [ "$failed" -gt 0 ]; then  # the manifest stays: run it again
   echo "次にすること: 消せなかったものの権限を確かめて、もう一度 sh kiro/uninstall.sh --yes を実行してください"
   exit 1
 fi
-rm -f "$MANIFEST" "$STATE_DIR/gh-login.pid" "$STATE_DIR/gh-login.log" "$STATE_DIR/gh-login.command" \
+rm -f "$MANIFEST" "$STATE_DIR/kiro-extension-seen" "$STATE_DIR/gh-login.pid" "$STATE_DIR/gh-login.log" "$STATE_DIR/gh-login.command" \
   "$STATE_DIR/kiro-login.command"
 echo "次にすること: Kiro を再起動してください(/task と /chief、フック、ワークフローが外れます)"

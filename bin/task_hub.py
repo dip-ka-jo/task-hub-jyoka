@@ -221,6 +221,7 @@ KIRO_COPIES = {"kiro-hook": ("kiro/hooks/task-hub-events.json", ".kiro/hooks/tas
 TRIGGERS = STATE / "triggers.json"
 TRIGGER_SECONDS = float(os.environ.get("TASK_TRIGGER_SECONDS") or 300)  # `task watch` checks them at most this often
 INSTALL_MANIFEST = STATE / "install-manifest.json"  # kiro/install.sh's record of the copies it owns
+EXTENSION_SEEN = STATE / "kiro-extension-seen"  # Kiro has had the board extension: once gone, the person removed it
 RUN_KEYS = ["repo", "title", "agent", "base", "branch", "started", "pid", "workspace", "tab", "worktree", "log", "pr",
             "research", "stage", "link", "link_project", "agent_pid", "agent_started", "head", "snap", "review_attempt",
             "interrupted", "resumes", "resumed", "resume_stage", "resumed_at", "session", "session_role", "budget",
@@ -7510,8 +7511,9 @@ def kiro_extension_run(tag, missing=False):
     """Install the board extension of release tag (its .vsix on the GitHub release, built by the release workflow)
     in each IDE that has an older one. Returns (lines for the person, the record for the installer's manifest or "").
     Never fails `task update` (the board view only waits for the next one). With missing (the installers' call), Kiro
-    without the extension gets it too, unless the manifest says the installer put it there once: then the person
-    removed it, and it stays removed. VS Code never gets one that was not there."""
+    without the extension gets it too, unless the manifest says the installer put it there once, or Kiro had it
+    before (EXTENSION_SEEN: one the person put in by hand, which the manifest does not own): then the person removed
+    it, and it stays removed. VS Code never gets one that was not there."""
     version = tag.removeprefix("v")
     asset = f"task-hub-board-{version}.vsix"
     by_hand = f"install {asset} from {releases_url(tag)} by hand (docs/kiro-ide.md)"
@@ -7519,10 +7521,12 @@ def kiro_extension_run(tag, missing=False):
     if missing and not any(is_kiro_cli(c) for c in clis):
         return [f"kiro_extension: Kiro was not found, so the board extension was not installed; after installing Kiro, "
                 f"{by_hand}"], ""
-    recorded = recorded_extension() if missing else ""
+    recorded = (recorded_extension() or EXTENSION_SEEN.exists()) if missing else ""
     todo = []  # (cli, old version; "" for none)
     for cli in clis:
         v = installed_extension(cli)
+        if v and is_kiro_cli(cli):
+            see_extension()
         if v and (version_key(v) or (0, 0, 0)) < version_key(version):
             todo.append((cli, v))
         elif not v and missing and is_kiro_cli(cli) and not recorded:
@@ -7547,7 +7551,9 @@ def kiro_extension_run(tag, missing=False):
             if code == 0:
                 what = f"{old} -> {version}" if old else f"{version} installed"
                 lines.append(f"kiro_extension: {what} in {cli}; reload the window to use it (Developer: Reload Window)")
-                if is_kiro_cli(cli) and (not old or recorded):
+                if is_kiro_cli(cli):
+                    see_extension()
+                if is_kiro_cli(cli) and (not old or recorded_extension()):
                     record = f"{EXTENSION_ID}@{tag}"
             else:
                 lines.append(f"kiro_extension: could not install it in {cli} ({(said.splitlines() or ['no output'])[-1]}); "
@@ -7555,6 +7561,15 @@ def kiro_extension_run(tag, missing=False):
         return lines, record
     finally:
         shutil.rmtree(folder, ignore_errors=True)
+
+
+def see_extension():
+    """Remember that Kiro has had the board extension (EXTENSION_SEEN). Never fails the update or setup."""
+    try:
+        STATE.mkdir(parents=True, exist_ok=True)
+        EXTENSION_SEEN.touch()
+    except OSError:
+        pass
 
 
 def kiro_extension(tag):

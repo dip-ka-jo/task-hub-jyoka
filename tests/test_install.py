@@ -1537,6 +1537,19 @@ class InstallTest(unittest.TestCase):
         self.assertEqual(len(self.github()["downloads"]), 1)
         self.assertIn("jyoka.task-hub-board@", json.dumps(self.manifest()))  # still the record: removed by the person
 
+    def test_an_extension_put_in_by_hand_and_then_removed_stays_out(self):
+        version = self.with_real_task()
+        self.put_vsix(version)
+        self.kiro_ide(installed="0.0.1")  # the person put an old one in by hand
+        self.assertIn(f"0.0.1 -> {version}", self.stage9(self.install()))
+        self.assertNotIn("kiro-extension", self.manifest()["installed"])  # not the installer's: uninstall leaves it
+        state = self.ide_state()  # the person takes it out: it stays out
+        state["installed"] = None
+        (self.root / "ide/bin/kiro.json").write_text(json.dumps(state))
+        self.assertNotIn("ボードの拡張", self.stage9(self.install()))
+        self.assertIsNone(self.ide_state()["installed"])
+        self.assertEqual(len(self.github()["downloads"]), 1)
+
     def test_the_extension_failing_never_stops_the_setup_and_says_why(self):
         version = self.with_real_task()
         self.kiro_ide()

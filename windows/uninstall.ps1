@@ -338,7 +338,7 @@ if ($script:failed -gt 0) {  # the manifest stays: run it again
   Write-Host "次にすること: 消せなかったもの(使っているプログラムを閉じて)を確かめて、もう一度 $Again を実行してください"
   exit 1
 }
-foreach ($f in $Manifest, (Join-Path $State 'gh-login.ps1'), (Join-Path $State 'kiro-login.ps1')) {
+foreach ($f in $Manifest, (Join-Path $State 'kiro-extension-seen'), (Join-Path $State 'gh-login.ps1'), (Join-Path $State 'kiro-login.ps1')) {
   Remove-Item -LiteralPath $f -ErrorAction SilentlyContinue
 }
 Write-Host '次にすること: Kiro を再起動してください(/task と /chief が外れます)'
