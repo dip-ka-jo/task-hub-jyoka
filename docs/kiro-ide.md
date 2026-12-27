@@ -16,7 +16,7 @@ GitHub 側の準備(タスク用リポジトリ、Project の Status と欄)と�
 | `kiro/steering/task-hub.md` | `/task` と `/chief` を頼まれたときだけ使う、という約束(steering)。あわせて、普通の話し言葉(「〜をタスクにして」「#12 を始めて」「今どうなってる?」)で頼む、始める、様子を聞く決まりと、承認などはボタンか `/chief` へ案内する決まり |
 | `kiro/hooks/task-hub-events.json` と `kiro/task-events-since` | 話しかけたときに、前回からの出来事をチャットの文脈に足すフック |
 | `kiro/workflows/task-hub-events.workflow.json` と `kiro/task-events-watch` | 話しかけていないときに出来事を待ち、`/chief` のチャットに届けるワークフロー |
-| `kiro/board-extension/` | ボードをサイドバーとステータスバーに出し、カードの Goal、変更、ログを読み取り専用のタブで開く拡張。要対応のカードは判断の画面で承認、差し戻し、メモ、もう一度、完了にするができ、ボードの行から始める、取り消すができる(VSIX。VS Code でも動く。インストーラは入れません。[10 章](#10-ボードをサイドバーとステータスバーに出す拡張)) |
+| `kiro/board-extension/` | ボードをサイドバーとステータスバーに出し、カードの Goal、変更、ログを読み取り専用のタブで開く拡張。要対応のカードは判断の画面で承認、差し戻し、メモ、もう一度、完了にするができ、ボードの行から始める、取り消すができる(VSIX。VS Code でも動く。かんたんセットアップ(Mac、Windows)が拡張のない Kiro に入れます。[10 章](#10-ボードをサイドバーとステータスバーに出す拡張)) |
 
 ### インストーラが行うこと
 
@@ -456,8 +456,8 @@ plist の `EnvironmentVariables` にキーを書くと、ファイルにキー�
 
 `kiro/board-extension/` は、task-hub のボードを Kiro IDE のサイドバーとステータスバーに出す拡張です。
 Claude Code の mod(`claude/task-board/`)と同じ役割で、`task list` と `events.jsonl`・`metrics.jsonl` の読み方
-(`claude/task-board/hooks/parse.ts`、`panel.ts`)と、船の場面と実績の判定(`ship.ts`、`badges.ts`)も共有しています。インストーラ(`sh kiro/install.sh`)は入れないので、
-初めの 1 回はリリースの `.vsix` を手で入れます。そのあとは `task update` が新しい版を入れ直します(下の「入れる」「更新」)。
+(`claude/task-board/hooks/parse.ts`、`panel.ts`)と、船の場面と実績の判定(`ship.ts`、`badges.ts`)も共有しています。かんたんセットアップ(`kiro/install.sh`、
+`windows\install.ps1`)が、拡張のない Kiro に入れます。そのあとは `task update` が新しい版を入れ直します(下の「入れる」「更新」)。
 
 - アクティビティバーの「task-hub」に、カードを「要対応 N」(Blocked、In review、wait for merge)、「実行中 N」、
   「待ち N」(Ready)、「Backlog N」の折りたためるグループに分けて出します。Backlog と知らない status の「その他」は
@@ -619,7 +619,8 @@ Kiro でタブを開く動きは、ログインした Kiro で人が確かめて
 Mac のかんたんセットアップ(`kiro/install.sh`。チャットで「セットアップして」)は、拡張のない Kiro にも、そのリリースの
 `.vsix` を入れます(VS Code には入れません)。入れたことは `~/.local/state/task-hub/install-manifest.json` の
 `installed.kiro-extension` に残り、アンインストール(`kiro/uninstall.sh`)は記録のあるときだけ外します。自分で外した拡張は、
-次のセットアップや更新で入れ直しません(記録があるのに拡張がないときは、外したと見なします)。入らなくてもセットアップは
+次のセットアップや更新で入れ直しません(記録があるのに拡張がないとき、また手で入れた拡張を一度でも見たことがある
+(`~/.local/state/task-hub/kiro-extension-seen`)のに拡張がないときは、外したと見なします)。入らなくてもセットアップは
 止まらず、理由と手で入れる方法が 1 行出ます。診断(`kiro/doctor.sh`)は、拡張の有無と版を出します。
 また、新しく作る `config.ini` には `[merge] queue = on` が入ります(承認ボタンは `task merge` を動かすので、要ります)。
 今ある `config.ini` は変えません。
