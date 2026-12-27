@@ -1,4 +1,4 @@
-//! Whether a card moves by itself, for the TUI's details: autopilot and the Readiness gate, read as bin/task reads them
+//! Whether a card moves by itself, for the TUI's details and `list`'s readiness column: autopilot and the Readiness gate, read as bin/task reads them
 //! (docs/autopilot.md, docs/task-format.md). Only local files: config.ini, the Goal on the local board, and
 //! readiness.json, where bin/task keeps the last verdict it read of each card. The board's copy has no Readiness field
 //! and no labels: bin/task's ITEMS_QUERY, which writes it every minute, does not ask for them.
@@ -11,6 +11,7 @@ const READINESS_MODES: [&str; 3] = ["off", "warn", "require"];
 // [runner] readiness left out, as the task asks. bin/task's own default is warn (READINESS_DEFAULT), so the line says
 // that nothing was set rather than only `off`
 const READINESS_UNSET: &str = "off";
+const READINESS_DEFAULT: &str = "warn"; // bin/task's, for `list`, which prints what `task list` prints
 
 /// One letter, as Python's re.IGNORECASE compares it in bin/task's patterns.
 fn fold(c: char) -> char {
@@ -203,6 +204,54 @@ impl Gate {
         })
     }
 
+    /// bin/task's readiness_gate, read only: fills the readiness of each Ready card and of the Backlog cards of
+    /// autopilot's repos, and with require says in waits_for why one waits. Whether `list` shows the column.
+    pub fn list(&self, board: &mut [Task]) -> Result<bool, String> {
+        let runner = if self.runner.is_empty() { READINESS_DEFAULT } else { self.runner.as_str() };
+        let rank = |m: &str| READINESS_MODES.iter().position(|x| *x == m);
+        let least = rank(runner).ok_or(format!("[runner] readiness must be off, warn or require; got '{runner}'"))?;
+        let mut shown = false;
+        for t in board {
+            let mode = goal_setting(&t.body, "readiness", &READINESS_MODES).and_then(rank).unwrap_or(least).max(least);
+            shown |= READINESS_MODES[mode] != "off";
+            let gated = t.status == "Ready" || (t.status == "Backlog" && self.repos.contains(&t.repo.to_lowercase()));
+            if !gated || READINESS_MODES[mode] == "off" {
+                continue;
+            }
+            t.readiness = self.readiness_of(t);
+            let why = match t.readiness.as_str() {
+                "GO" | "research" => continue,
+                "NO-GO" => "its Goal got NO-GO",
+                "blocked" => "its last check was blocked",
+                "stale" => "its Goal changed since its last check",
+                "none" => "its Goal was never checked",
+                _ => "its readiness was not read on this machine yet",
+            };
+            if READINESS_MODES[mode] == "require" {
+                let sep = if t.waits_for.is_empty() { "" } else { ", " };
+                t.waits_for += &format!("{sep}readiness: {why} (`task check {}`)", t.id);
+            }
+        }
+        Ok(shown)
+    }
+
+    /// bin/task's readiness_of, in its words.
+    fn readiness_of(&self, t: &Task) -> String {
+        let entry = &self.cards[t.id.as_str()];
+        let verdict = text(entry, "verdict");
+        if entry.as_object().map_or(true, |e| e.is_empty()) {
+            "unknown".into()
+        } else if entry["research"].as_bool().unwrap_or(false) {
+            "research".into()
+        } else if verdict.is_empty() {
+            "none".into()
+        } else if text(entry, "hash") == goal_hash(&t.body) {
+            verdict
+        } else {
+            "stale".into()
+        }
+    }
+
     /// The `readiness` line: the mode (the stricter of the Goal's line and [runner] readiness, else off: bin/task's
     /// card_readiness, where a line only tightens the gate) and the verdict.
     pub fn readiness(&self, t: &Task) -> String {
@@ -236,7 +285,7 @@ mod tests {
         let s = String::new;
         Task { id: id.into(), url: s(), body: body.into(), base: s(), worktree: s(), pr: s(), log: s(), started: s(),
                num: 5, title: s(), updated: s(), status: s(), repo: repo.into(), agent: s(), stage: s(), running: false,
-               research: false, waits_for: s() }
+               research: false, waits_for: s(), readiness: s(), review: s() }
     }
 
     fn gate(config: &str, cards: Value) -> Gate {
@@ -398,6 +447,24 @@ mod tests {
         // another card's verdict is not this one's
         let g = gate("", verdict("GO", GOAL));
         assert_eq!(g.readiness(&card("6", "", GOAL)), "require・未 check（task check で GO が要る）");
+    }
+
+    #[test]
+    fn list_fills_readiness_and_holds_back_as_bin_task_does() {
+        let ready = |body: &str| Task { status: "Ready".into(), waits_for: "#1 (Ready)".into(), ..card("5", "", body) };
+        // nothing set is bin/task's warn: shown, never held back
+        let mut board = [ready("plain"), Task { status: "Backlog".into(), ..card("6", "a/b", "plain") }];
+        assert_eq!(gate("", Value::Null).list(&mut board), Ok(true));
+        assert_eq!((board[0].readiness.as_str(), board[0].waits_for.as_str()), ("unknown", "#1 (Ready)"));
+        assert_eq!(board[1].readiness, "");
+        // require, by the Goal's line; a Backlog card only in autopilot's repos
+        let mut board = [ready(GOAL), Task { status: "Backlog".into(), ..card("6", "You/App", "plain") }];
+        assert_eq!(gate(REPOS, verdict("NO-GO", GOAL)).list(&mut board), Ok(true));
+        assert_eq!(board[0].waits_for, "#1 (Ready), readiness: its Goal got NO-GO (`task check 5`)");
+        assert_eq!((board[1].readiness.as_str(), board[1].waits_for.as_str()), ("unknown", ""));
+        let mut board = [ready("plain")];
+        assert_eq!(gate("[runner]\nreadiness = off\n", Value::Null).list(&mut board), Ok(false));
+        assert!(gate("[runner]\nreadiness = maybe\n", Value::Null).list(&mut board).is_err());
     }
 
     #[test]

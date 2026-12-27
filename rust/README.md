@@ -5,12 +5,15 @@ of task-hub and is not installed by `task update`.
 
 | Command | What it does |
 |---|---|
-| `task-rs list` | The open cards from the local board, the same lines as `task list`. Never calls GitHub |
+| `task-rs list` | The open cards from the local board, the same lines as `task list` (but see below). Never calls GitHub |
 | `task-rs list --watch` | The same, redrawn every 60 seconds from the local board, like `task list --watch` |
 | `task-rs fetch` | Copies the open cards from GitHub to the local board, once. Reads only |
 | `task-rs list --fetch` | `fetch`, then `list`. If the fetch fails, it shows the local board |
 | `task-rs events [--only "In review,Blocked"]` | The last 20 events, like `task events` |
 | `task-rs tui` | A live terminal view: the board, the selected card's details, and the events. Enter, `d` and `l` read a task's Issue, diff or log full screen. `g` opens Lazygit in a task's worktree |
+
+`task-rs list` leaves out three things `task list` can show: when `task watch` last checked the board, usage limits
+(the `limit:` line and the cards they hold back), and the notice of a newer task-hub.
 
 The local board is `~/.local/state/task-hub/board-cache.json`, the file `bin/task` also reads and writes. So:
 
@@ -271,5 +274,8 @@ python3 rust/bench.py --cards 50 --runs 5
 
 `bench.py` builds a throwaway HOME with fake cards. It checks that both versions print the same lines, then
 measures time and peak memory. It never reads or writes your real board or state.
+
+When you change the format of a local file (`board-cache.json`, `board-meta.json`, `readiness.json`, `events.jsonl`,
+`runs/`), or what `task list` or `task events` prints, check that `bench.py` still runs to its end.
 
 How task-rs fits with task-hub, the personal board and team boards: [docs/architecture/designs/local-board.md](../docs/architecture/designs/local-board.md).
