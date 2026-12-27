@@ -736,8 +736,9 @@ stateDiagram-v2
   `autopilot: off`。大文字と小文字、前後の空白、箇条書きの印、`*`、`_`、`` ` ``、終わりの `.` を問わない)で求めます。
   実行の記録には保存しません
 - 同じ書き方の `Review:`・`Readiness:` の行は、`goal_setting`(`GOAL_SETTING` に名前と値の候補を入れた正規表現)で
-  読みます。`tasks()` がカードの `review_mode`・`readiness_mode` に入れ(値の候補にない値は空、つまり行がないのと同じ)、
-  `readiness_gate`・`sync` の warn・`list_lines` の列は `card_readiness`(カードの値、なければ `[runner] readiness`)で
+  読みます。全角のコロンも読み、コードブロック(` ``` `、`~~~`)の中の行は読みません。`tasks()` がカードの
+  `review_mode`・`readiness_mode` に入れ(値の候補にない値は空、つまり行がないのと同じ)、`readiness_gate`・`sync` の
+  warn・`list_lines` の列は `card_readiness`(カードの値と `[runner] readiness` の厳しいほう。`off` < `warn` < `require`)で
   判定します。レビューの段は、その時点の Issue の本文から `Review:` を読み、なければ `review_mode()` です。
   `task review --no-write` は `--mode`、カードの値、`review_mode()` の順です。どれも実行の記録とキャッシュには保存しません
 

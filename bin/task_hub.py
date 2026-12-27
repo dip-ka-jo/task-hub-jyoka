@@ -133,8 +133,9 @@ ALWAYS_NOTIFY = {"reverted"}  # the merge queue undid a merge that turned the ba
 # and keep it: compiling them all at every start took about 10 ms on an efficiency core (docs/benchmark.md)
 AUTOPILOT_OFF = r"(?im)^[ \t]*(?:[-*+][ \t]+)?[*_`]*autopilot[*_`]*:[*_`]*[ \t]*[*_`]*off[*_`]*\.?[*_`]*[ \t]*$"
 # a line of the Goal that sets one [runner] key for this one card, written as AUTOPILOT_OFF is: `Review: goldfish`,
-# `Readiness: require` (docs/task-format.md). {key} and {values} are filled in by goal_setting
-GOAL_SETTING = r"(?im)^[ \t]*(?:[-*+][ \t]+)?[*_`]*{key}[*_`]*:[*_`]*[ \t]*[*_`]*({values})[*_`]*\.?[*_`]*[ \t]*$"
+# `Readiness: require` (docs/task-format.md), with a full-width colon too. {key} and {values} are filled in by
+# goal_setting, which leaves out fenced code blocks (a pasted example is no setting)
+GOAL_SETTING = r"(?im)^[ \t]*(?:[-*+][ \t]+)?[*_`]*{key}[*_`]*[:：][*_`]*[ \t\u3000]*[*_`]*({values})[*_`]*\.?[*_`]*[ \t]*$"
 # a live run is "slow" once it runs SLOW_TIMES the median of its agent's finished runs, at least SLOW_FLOOR;
 # with fewer than SLOW_MIN_RUNS finished runs, after SLOW_DEFAULT. Constants on purpose: nothing to configure
 SLOW_TIMES, SLOW_FLOOR, SLOW_DEFAULT, SLOW_MIN_RUNS = 3, 15 * 60, 30 * 60, 3
@@ -940,7 +941,8 @@ def review_mode():
 def goal_setting(body, key, values):
     """The value of the Goal's `<key>: <value>` line for one of values, lowercased; "" when it has none. A value not
     in values counts as no line: the card follows [runner], as it did before the line was written."""
-    found = re.search(GOAL_SETTING.format(key=key, values="|".join(values)), body or "")
+    text = re.sub(r"(?ms)^[ \t]*(```|~~~).*?^[ \t]*\1[^\n]*$", "", body or "")  # fenced code: examples, not settings
+    found = re.search(GOAL_SETTING.format(key=key, values="|".join(values)), text)
     return found.group(1).lower() if found else ""
 
 
@@ -1435,7 +1437,7 @@ def tasks(include_done=False, max_age=0):
         t["mentioned"] = mentioned_blockers(content.get("body") or "")
         t["autopilot_off"] = bool(re.search(AUTOPILOT_OFF, content.get("body") or ""))
         t["review_mode"] = goal_setting(content.get("body"), "review", REVIEW_MODES)  # over [runner] review_mode
-        t["readiness_mode"] = goal_setting(content.get("body"), "readiness", READINESS_MODES)  # over [runner] readiness
+        t["readiness_mode"] = goal_setting(content.get("body"), "readiness", READINESS_MODES)  # only stricter (card_readiness)
         t["goal_hash"] = goal_hash(content.get("body") or "")  # a readiness verdict counts for this Goal only
         result.append({**load_run(t["id"]), **t})
     statuses = {t["id"]: t["status"] for t in result}
@@ -4780,7 +4782,7 @@ def readiness_gate(board_, mode, repos=(), read=True, errors=None):
     reason in its waits_for as a blocker's would be, so it is neither started nor moved to Ready.
     read: the Issue's comments and labels are read (one call) when the card's Goal or the card itself changed since
     the last read (`task`, `task watch`); False for the read-only `task list`, which shows what was last read.
-    A card's own `Readiness:` line (t["readiness_mode"]) is its mode over [runner] readiness (card_readiness).
+    A card's own `Readiness:` line (t["readiness_mode"]) can only make [runner] readiness stricter (card_readiness).
     Off: nothing is read, and nothing changes. task-hub never moves a card for its readiness."""
     if all(card_readiness(t, mode) == "off" for t in board_):
         return
@@ -4809,8 +4811,9 @@ def readiness_gate(board_, mode, repos=(), read=True, errors=None):
 
 
 def card_readiness(t, mode):
-    """The card's readiness mode: its Goal's `Readiness:` line, else mode ([runner] readiness)."""
-    return t.get("readiness_mode") or mode
+    """The card's readiness mode: the stricter of its Goal's `Readiness:` line and mode ([runner] readiness). A line
+    only tightens the gate: anyone who can edit the Issue could otherwise take a card past `require` (decision 44)."""
+    return max(t.get("readiness_mode") or mode, mode, key=READINESS_MODES.index)
 
 
 def set_readiness(t, verdict):

@@ -114,7 +114,8 @@ task-hub は Ready に移さず、PR もマージキューに入れません。�
 ### Review と Readiness(カードごとの Goldfish)
 
 `[runner] review_mode` と `[runner] readiness`([usage.md](usage.md))は、全部のカードに効きます。一部のカードだけで
-Goldfish を使うときは、そのカードの Goal に次の行を書きます。カードの行が `[runner]` の設定より優先します。
+Goldfish を使うときは、そのカードの Goal に次の行を書きます。`Review:` はカードの行が `[runner]` の設定より優先します。
+`Readiness:` は、`[runner]` より厳しくするときだけ効きます(下)。
 
 ```
 Review: goldfish
@@ -126,7 +127,10 @@ Readiness: require
 | `Review:` | `agent` / `goldfish` | 実装後の自動レビューの形([Goldfish のレビュー](#goldfish-のレビューrunner-review_mode))。research のカードは、書いても今までどおり agent |
 | `Readiness:` | `off` / `warn` / `require` | 始める前に `task check` の GO を求めるか([Ready の前の確かめ](#ready-の前の確かめtask-check))。`require` なら、オートパイロットも GO がないと Ready に移しません |
 
-- 書き方の揺れは `Autopilot: off` と同じに扱います(箇条書き、強調、大文字と小文字、終わりの句点)
+- 書き方の揺れは `Autopilot: off` と同じに扱います(箇条書き、強調、大文字と小文字、終わりの句点)。全角のコロン
+  (`Readiness：require`)でも効きます。コードブロック(` ``` ` で囲んだ所)の中の行は、例として扱い、数えません
+- `Readiness:` は門を厳しくするだけです(`off` < `warn` < `require`)。`[runner] readiness = require` のとき、
+  `Readiness: off` の行があっても GO を求めます。Issue を編集できる人ならだれでも行を書けるので、緩める向きには効かせません
 - 行がないカードは `[runner]` の設定のままです。知らない値(`Review: fish`)の行も、ないものとして扱います
 - `Review:` は、レビューの時点の Goal を読みます。実行の途中で書き足しても、そのあとのレビューから効きます
 

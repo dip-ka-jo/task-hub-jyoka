@@ -547,10 +547,12 @@
     ダウンロードは gh(ログイン済み)に任せます。拡張が入っていない IDE には入れません(入れるかどうかは人が決める)。
     取れない、入れられないときは更新を止めず、手で入れる案内を 1 行出します
     ([設計メモ](architecture/designs/vsix-release.md))。
-44. **Goldfish のレビューと Ready の前の門は、カードの Goal の 1 行でも選べます(`Review:`・`Readiness:`)。カードの行が `[runner]` より優先します。**
+44. **Goldfish のレビューと Ready の前の門は、カードの Goal の 1 行でも選べます(`Review:`・`Readiness:`)。`Review:` はカードの行が `[runner]` より優先し、`Readiness:` は厳しくする向きだけ効きます。**
     全体の設定にすると、ほかのリポジトリのカードまで時間と token が増え、GO がないと始まらなくなります(2026-10-28、
     一部のカードだけで使いたくて全体に入れ、すぐ戻した)。新しい設定項目は足さず、`Autopilot: off` と同じ「Goal の 1 行」に
     しました。値は毎回 Goal から読み、ファイルには持ちません。知らない値は行がないものとして扱います(行を書く前と同じ動き)。
+    `Readiness:` は全体より厳しくするときだけ効きます。Issue を編集できる人ならだれでも行を書けるので、`Readiness: off` で
+    `require` の門を外せると、確かめていない Goal がオートパイロットで始まります。コードブロックの中の行は数えません。
     設計メモは [card-egm.md](architecture/designs/card-egm.md)。
 45. **カードのエージェントの準備ができていなければ、`[runner] fallback` のエージェントで始めます。カードの Agent 欄は変えません。**
     ログインの期限切れで、同じ日に複数のカードが「agent exited without a report」の Blocked になり、エージェントを

@@ -10719,15 +10719,30 @@ os.execv(real, [real, *sys.argv[1:]])
         self.task()
         self.assertEqual(self.wait(gated), "In review")
 
-    def test_a_readiness_off_line_lets_a_card_start_without_a_go_under_require(self):
+    def test_a_readiness_off_line_does_not_loosen_require(self):
         self.write_config(readiness="require")
-        free, held = self.new("ok", "free"), self.new("ok", "held")
-        self.add_goal_line(free, "Readiness: off")
-        for t in (free, held):
+        loose, fenced, held = self.new("ok", "loose"), self.new("ok", "fenced"), self.new("ok READY=go", "held")
+        self.add_goal_line(loose, "Readiness: off")  # only tightens: anyone who can edit the Issue could write it
+        self.add_goal_line(held, "Readiness: warn")
+        for t in (loose, fenced, held):
             self.move(t, "Ready")
         self.task()
-        self.assertEqual(self.wait(free), "In review")
-        self.assertEqual(self.status(held), "Ready")
+        for t in (loose, fenced, held):
+            self.assertEqual(self.status(t), "Ready")
+        self.task("check", held)
+        self.task()
+        self.assertEqual(self.wait(held), "In review")
+
+    def test_a_readiness_line_with_a_full_width_colon_counts_and_one_in_a_code_block_does_not(self):
+        self.write_config()
+        wide, fenced = self.new("ok", "wide"), self.new("ok", "fenced")
+        self.add_goal_line(wide, "Readiness：require")
+        self.add_goal_line(fenced, "```\nReadiness: require\n```")
+        for t in (wide, fenced):
+            self.move(t, "Ready")
+        self.task()
+        self.assertEqual(self.wait(fenced), "In review")
+        self.assertEqual(self.status(wide), "Ready")
 
     def test_a_readiness_line_keeps_autopilot_from_moving_that_card_without_a_go(self):
         self.write_config("[autopilot]\nrepos = jyoka/app\n[merge]\nqueue = on\n", reviewer=True)

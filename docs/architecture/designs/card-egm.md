@@ -55,7 +55,9 @@ flowchart LR
 - 全体が `goldfish` のとき、`Review: agent` のカードは agent になる
 - 全体が `off` のとき、`Readiness: require` のカードは GO が無ければ始まらず(`waits_for` に理由)、オートパイロットも
   Ready に移さない。行の無いカードは始まる
-- 全体が `require` のとき、`Readiness: off` のカードは GO が無くても始まる
+- 全体が `require` のとき、`Readiness: off` のカードも GO を求める(カードの行は厳しくするだけ。Issue を編集できる人なら
+  だれでも行を書けるため。#164 のレビューで変えた)
+- 全角のコロン(`Readiness：require`)でも効く。コードブロックの中の行は数えない
 - research のカードは、`Review: goldfish` があっても agent のまま(今の決まりのまま)
 - 書き方の揺れ(`- **Review: goldfish**`、`readiness: REQUIRE.`)でも効く。知らない値は行が無いのと同じ
 
