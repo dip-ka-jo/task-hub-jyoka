@@ -117,6 +117,9 @@ git、GitHub CLI、Python、Kiro CLI は、無ければインストーラが入�
 理由と手で入れる方法が 1 行出て、セットアップは続きます。手順は [kiro-ide.md の 10 章](kiro-ide.md#入れる))。
 新しく作る `config.ini` には `[merge] queue = on` が入るので、ボードの承認ボタンがそのまま動きます(今ある
 `config.ini` は変えません)。
+承認すると、チェックが通ったあと、task-hub が PR のマージまでします(競合はエージェントが解きます。マージで base の CI が
+赤くなると、revert の PR を作り、キューを止めます。[operations.md の「マージキュー」](operations.md#マージキュー))。
+やめるには `queue = off` に変えます(承認ボタンは使えなくなります)。
 
 カードを始めたときに自動で動かすには、次の「常駐」を入れます。
 

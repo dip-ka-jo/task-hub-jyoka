@@ -636,6 +636,9 @@ Mac のかんたんセットアップ(`kiro/install.sh`。チャットで「セ�
 止まらず、理由と手で入れる方法が 1 行出ます。診断(`kiro/doctor.sh`)は、拡張の有無と版を出します。
 また、新しく作る `config.ini` には `[merge] queue = on` が入ります(承認ボタンは `task merge` を動かすので、要ります)。
 今ある `config.ini` は変えません。
+承認すると、チェックが通ったあと、task-hub が PR のマージまでします(競合はエージェントが解きます。マージで base の CI が
+赤くなると、revert の PR を作り、キューを止めます。[operations.md の「マージキュー」](operations.md#マージキュー))。
+やめるには `queue = off` に変えます(承認ボタンは使えなくなります)。
 
 Windows のかんたんセットアップ(`windows\install.ps1`)も、同じ `task _kiro-extension --install-missing` を呼び、
 同じ記録(`installed.kiro-extension`)を残します。アンインストール(`windows\uninstall.ps1`)と診断(`windows\doctor.ps1`)も

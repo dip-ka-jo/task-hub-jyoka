@@ -37,6 +37,9 @@ gives the value; on Windows a proxy goes in the same way, `$env:HTTPS_PROXY='htt
   on the taskbar.
 - When it ends with "Kiro を再起動", tell the user to restart Kiro (macOS: menu Kiro → Quit Kiro; Windows: menu File →
   Exit, or close the window) and open it again, then to try `/task` in a new chat.
+- When the setup ended and its 設定 line says 作りました (a new config.ini, with `[merge] queue = on`), add this one line,
+  since the person may press 承認 without having read the docs: 「ボードで承認すると、チェックが通ったあと task-hub が
+  マージまでします。やめたいときは config.ini の queue を off にします(承認ボタンは使えなくなります)。」
 
 ## What not to do
 

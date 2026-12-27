@@ -24,6 +24,7 @@ DOCS_TESTS = (
     "test_brand.",
     "test_site.",
     "test_media.",
+    "test_docs.",
     "test_task.TaskTest.test_readme_lists_every_command",
     "test_task.TaskTest.test_design_diagram_matches_the_transitions",
     "test_task.TaskTest.test_the_drift_report_example_in_docs_triggers_is_read_as_documented",

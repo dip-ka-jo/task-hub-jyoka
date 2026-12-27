@@ -190,7 +190,10 @@ Get-Command task -All
 - 設定: 無い項目だけを足します(`[board]`、`[runner] agent = kiro`、`[check] kiro = kiro-cli whoami`)。書いてある値は
   変えません。足す前の内容は `config.ini.bak-<日時>` に残します
 - 新しく作るときだけ、`[merge] queue = on` も書きます(Kiro のボードの承認ボタンは `task merge` を動かし、これが要ります)。
-  今ある `config.ini` には足しません
+  今ある `config.ini` には足しません。
+  承認すると、チェックが通ったあと、task-hub が PR のマージまでします(競合はエージェントが解きます。マージで base の CI が
+  赤くなると、revert の PR を作り、キューを止めます。[operations.md の「マージキュー」](operations.md#マージキュー))。
+  やめるには `queue = off` に変えます(承認ボタンは使えなくなります)
 - 最後に `task list` を動かして、ボードとつながることを確かめます
 
 **すでにあるボードを使うときは**、インストーラの前に `[board]` だけを書いておきます(下の例の 2 行)。そのボードの列と
