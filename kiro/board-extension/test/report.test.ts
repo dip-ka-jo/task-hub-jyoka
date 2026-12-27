@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import {
-  ACTIONS, ROW_ACTIONS, applies, shows, startNote, argsOf, asTicks, commandLine, confirms, decidable, parseReport, parseShow, takesText, tickedOf,
+  ACTIONS, ROW_ACTIONS, applies, shows, startNote, argsOf, asTicks, commandLine, confirms, decidable, parseReport, parseShow, prIn, prStays, takesText, tickedOf,
   withTick,
 } from '../src/report.ts'
 import type { Action } from '../src/report.ts'
@@ -177,6 +177,18 @@ test('操作: 引数、確かめ、文、どの列で使えるか(task send-back
   assert.deepEqual(['In review', 'wait for merge', 'Blocked', 'In review › merging', 'In progress', 'Ready'].map(decidable),
     [true, true, true, true, false, false])
   assert.deepEqual(['retry', 'finish', 'approve'].map(a => shows(a as Action, 'In review', pr)), [false, false, true])
+})
+
+test('取り消す: カードの PR は events.jsonl の最後のもの。revert の PR、ほかのカード、壊れた行は数えない', () => {
+  const url = (n: number) => `https://github.com/you/app/pull/${n}`
+  const events = [{ id: '12', event: 'In review', digest: { pr: url(40) } }, { id: '12', event: 'Blocked', pr: url(41) },
+    { id: '12', event: 'In progress' }, { id: '12', event: 'reverted', pr: url(50) }, { id: '13', event: 'Blocked', pr: url(60) },
+    { id: '12', event: 'Blocked', pr: 'not a url' }].map(e => JSON.stringify(e)).join('\n') + '\n{"id": "12", "pr'
+  assert.equal(prIn(events, '12'), url(41))
+  assert.equal(prIn(events, '14'), '')
+  assert.match(prStays('Backlog', url(41)), /^PR #41 は閉じません/) // moved back to Backlog after a run
+  assert.equal(prStays('Backlog', ''), '')
+  assert.match(prStays('Blocked', ''), /^PR があれば、閉じずに残ります/)
 })
 
 test('始める: task start の出力から、始まったかどうかを 1 行で言う', () => {

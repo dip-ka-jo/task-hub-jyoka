@@ -253,7 +253,7 @@ sequenceDiagram
 | 始める | `task start <id>` | Backlog | あり |
 | もう一度(判断の画面) | `task start <id>` | Blocked | あり |
 | 完了にする(判断の画面) | `task done <id>` | PR のない In review(調べもの) | あり |
-| 取り消す | `task done <id>` | Backlog、Blocked | あり(「カードを閉じます。元に戻すには GitHub で開き直します」) |
+| 取り消す | `task done <id>` | Backlog、Blocked | あり(動かすコマンド。PR が分かるカードでは「PR #41 は閉じません。開いている PR は、開いたまま GitHub に残ります。要らなければ GitHub で閉じてください。」とリンク。分からない Blocked では「PR があれば、閉じずに残ります。要らなければ GitHub で閉じてください。」) |
 | 新しいタスク(ビューの上) | `task` を動かさない。Kiro のチャットを開き「〜をタスクにして」を案内する | いつも | なし |
 
 - 「新しいタスク」でチャットを開く方法(コマンドの名前と、文を入れられるか)は Kiro では分からない(推測。実機で確かめる)。
