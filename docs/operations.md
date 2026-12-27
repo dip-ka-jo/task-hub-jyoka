@@ -133,7 +133,7 @@ Kiro Workflows の `watch` が呼ぶ `kiro/task-events-watch` も同じものを
 `replan`、カードのエージェントの準備ができておらず `[runner] fallback` のエージェントで始めたときの `agent fallback`([エージェントの代わり](agents.md#エージェントの代わりrunner-fallback))、実行がいつもより長引いているときの `slow`、実行が予算を超えたときの `over budget`([予算と残高](#予算と残高))、
 エージェントが利用の上限に当たったときの `limit`(`agent`、`stage`、`until`。[利用の上限で止まった](#利用の上限で止まった))、
 止まった実行を続けたときの `resumed`、マージキューの出来事(`queued`、`updated`、`conflict-fix`、`ci-wait`、`ci-rerun`、
-`ci-rerun-result`、`merged`、`conflict`、`reverted`。[マージキュー](#マージキュー))、マージしたあとの GitHub のブランチの `branch`([マージしたあとのブランチ](#マージしたあとのブランチ))です。`reason`(Blocked の 1 行、`slow` では
+`ci-rerun-result`、`no-runner`、`merged`、`conflict`、`reverted`、`base-unchecked`。[マージキュー](#マージキュー))、マージしたあとの GitHub のブランチの `branch`([マージしたあとのブランチ](#マージしたあとのブランチ))です。`reason`(Blocked の 1 行、`slow` では
 `running 40 min, usually 8 min for kiro` のような経過時間といつもの時間)、`pr`、`decision`、`digest` は、あるときだけ
 入ります。マシンごとのファイルで、そのマシンの task-hub が動かしたものだけが書かれます。
 GitHub が Done にしたカード(PR のマージで Issue が閉じたときの「Item closed」や、GitHub 上で手で閉じたとき)も、
@@ -506,6 +506,26 @@ resume = green      ; green(既定): 止めたキューは base が緑に戻る�
 (通った、また落ちた)は `ci-rerun-result` に残します。`task stats` の `flaky_tests` が、ときどき落ちるテストを多い順に
 出します([usage.md](usage.md#ときどき落ちるテストtask-stats-の-flaky_tests))。名前を読めなくても、走らせ直しは変わりません。
 
+### runner が付かなかったチェック
+
+GitHub の hosted runner が足りないと、ジョブは 1 つも動かないまま、約 15 分で `cancelled` になります。変更とは関係がないので、
+task-hub は失敗に数えず、もう一度動かします。PR のチェックでも、マージのあとの base の CI でも同じです。
+
+1. run を `gh run rerun <run id> --failed` で動かし直し、`no-runner` の出来事を書いて待ちます。待つ長さ(`ci_minutes`)は
+   数え直します。同じ run に動いているジョブがあれば、先にそれを待ちます
+2. また runner が付かなければ、run ごとに 3 回まで繰り返します。`[merge] rerun` とは別に数えます。`rerun = 0` でも動かし直し、
+   動いてから落ちたチェックは、いつもどおり扱います
+3. 3 回でも付かなければ人に知らせます。PR のチェックならカードを Blocked に、base の CI なら `base-unchecked` の通知を
+   出します。base の CI では revert の PR を作らず、キューも止めません。その base の CI は確かめられていないので、手で動かし直してください
+
+見分け方は次のとおりです。
+
+- PR のチェック: `cancelled` のチェックの annotation に `The job was not acquired by Runner ...` がある
+- base の CI: run は `failure` で、ジョブが `cancelled`、step も runner もない。動いて落ちたジョブが 1 つでもあれば、本当の失敗です
+
+GitHub に聞くのは、結果ごとに 1 回だけです。新しい push の run が止めた `cancelled`(`concurrency`)の扱いは変わりません。
+base が先に進んでいたら動かし直しません。新しいコミットの CI がこのマージも確かめるうえ、`concurrency` があると新しい方を止めてしまうからです。
+
 ### 承認していない PR の競合
 
 キューに入れていない In review の PR が base と競合したら、`conflict` の出来事を 1 回書いて通知します(PR のコミットごとに
@@ -521,14 +541,16 @@ resume = green      ; green(既定): 止めたキューは base が緑に戻る�
 | `conflict-fix` | 競合を解くエージェントを始めた | 競合したファイル |
 | `ci-wait` | チェックを待ち始めた(コミットごとに 1 回) | 待っているチェック(GitHub がまだ `UNSTABLE` のときは `waiting for GitHub to count its finished checks`) |
 | `ci-rerun` | 落ちたチェックを走らせ直した(コミットごとに 1 回。`sha` にそのコミット) | 落ちたチェックとコミット |
+| `no-runner` | GitHub の runner が付かなかった CI を、もう一度動かした(`sha` にそのコミット) | チェックかワークフローの名前、何回目か |
 | `merged` | マージした(すぐあとに `Done` も出る) | マージ先 |
 | `Blocked` | 止めた(いつもの Status の出来事) | `merge queue: ...` |
 | `conflict` | キューにない In review の PR が競合した | 競合した base |
 | `reverted` | キューのマージで base の CI が赤くなり、revert の PR を作った(`pr` がその PR) | 落ちた base、元の PR、落ちた実行のリンク |
+| `base-unchecked` | マージのあとの base の CI に runner が付かず、動かし直すのをやめた(revert はしない) | base、元の PR、実行のリンク |
 | `branch` | マージした PR の `task/<番号>` を GitHub から消した、または残した(`action` が `deleted`、`kept`、`failed`) | 何をしたか、残したわけ |
 
 どれも `task events`、`/chief`(`--only` に足したもの)、ntfy(`[notify] events` に足したもの)から見えます。通知の既定には
-`conflict` と(いつもの)`Blocked`、`Done` が入っています(`ci-rerun` は入っていません)。`reverted` は `[notify] events` に関係なくいつも通知します。
+`conflict` と(いつもの)`Blocked`、`Done` が入っています(`ci-rerun` と `no-runner` は入っていません)。`reverted` と `base-unchecked` は `[notify] events` に関係なくいつも通知します。
 
 ### 止まったとき
 
@@ -538,6 +560,7 @@ resume = green      ; green(既定): 止めたキューは base が緑に戻る�
 | `conflict markers are left in ...`、`the conflict fixer ended the merge itself ...`、`the conflict fix did not resolve the conflicts ...` | 解けませんでした(マージは取り消してあります)。`task log <番号>` を読み、手で解いて push してから `task merge` |
 | `check <名前> failed: <リンク>` | リンクのチェックを直します。PR に push すれば、`task merge` でまた入れられます |
 | `check <名前> failed twice: <リンク> (ran again once on the same commit)` | 走らせ直しても落ちました。揺れるだけのテストでないか、リンクの 2 回目の結果を読んで直します。直して push してから `task merge` |
+| `GitHub had no runner for <名前>, 3 reruns included; it never ran: ...` | GitHub の runner が足りず、チェックが一度も動いていません。[GitHub の状態](https://www.githubstatus.com/)を見て、時間をおいてから `task merge` |
 | `...; rerun failed: ...` | 落ちたチェックを走らせ直せませんでした(権限、古すぎる run など)。手で `gh run rerun <run id> --failed` をするか、直して push してから `task merge` |
 | `its checks did not finish in N min: ...` | チェックが止まっていないか確かめます。長いなら `[merge] ci_minutes` を延ばします |
 | `GitHub does not allow the merge (BLOCKED: ...)` | 必須のレビューやブランチのルールが足りません。満たしてから `task merge` |
@@ -559,8 +582,10 @@ resume = green      ; green(既定): 止めたキューは base が緑に戻る�
 2. すべて通れば(`skipped` は通ったと数えますが、1 つは `success` が要ります)終わりです。落ちたものがなく、
    `cancelled` のもの(新しいマージの実行が `cancel-in-progress` で止めた、など)があれば、何もせずに見るのをやめます。
    そのあとの実行は、あとのマージを見るときに数えます
-3. 落ちた(`failure`、`timed_out`、`startup_failure`)ワークフローがあれば、マージの直前のコミット(マージコミットの
-   1 つ目の親)の同じワークフローを見ます。そこで動いていない、`cancelled`、`skipped` なら、その前のコミットを見ます
+3. 落ちた(`failure`、`timed_out`、`startup_failure`)ワークフローがあれば、まず `failure` の実行のジョブを 1 回読みます。
+   runner が付かなかっただけなら、戻さずにもう一度動かします([runner が付かなかったチェック](#runner-が付かなかったチェック))。
+   本当に落ちていれば、マージの直前のコミット(マージコミットの
+   1 つ目の親)の同じワークフローを見ます。そこで動いていない、`cancelled`、`skipped`、runner が付かなかったなら、その前のコミットを見ます
    (1 つ目の親をたどって 10 コミットまで)。通ったか落ちたかが分かる一番近いコミットで落ちていたものは、このマージのせいでは
    ないので戻しません。落ちたワークフローがすべてそうなら、何もせずに見るのをやめます。そのコミットでまだ動いて
    いれば、終わるまで待ちます。10 コミットのどれでも通ったか落ちたかが分からないワークフローは、落ちていなかったと数えます
@@ -738,6 +763,7 @@ OpenAI には API キーで残高を読む公式の API が見当たりません
 | リポジトリのクローン | `~/.local/share/task-hub/repos/<owner>/<name>` |
 | worktree | `~/.local/share/task-hub/worktrees/<番号>` |
 | プロンプト | `~/.local/share/task-hub/prompts/<番号>.md` |
+| GitHub に書ききれなかったレポートと、Issue に出ないまま置き換わったレポートの全文([task-format.md](task-format.md#task-hub-のレポートコメント))。自動では消さない | `~/.local/share/task-hub/reports/<番号>-<中身のハッシュ>.md` |
 
 ## カードが Blocked になった
 

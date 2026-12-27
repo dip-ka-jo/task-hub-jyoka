@@ -943,22 +943,16 @@ impl Board {
             // narrow: the list above says it (no_tasks)
             return panel.when(!narrow, |d| d.child(div().text_color(rgb(MUTED)).child("no open tasks")));
         };
-        let field = |label: &'static str, value: &str| {
+        let field = |(label, value): (&'static str, &str)| {
             div().flex().gap_3().text_sm()
                 .child(div().w(px(80.)).flex_none().text_color(rgb(MUTED)).child(label))
-                .child(div().flex_1().child(if value.is_empty() { "-".to_string() } else { value.to_string() }))
+                .child(div().flex_1().min_w_0().child(if value.is_empty() { "-".to_string() } else { value.to_string() }))
         };
         panel
             .child(div().text_lg().font_weight(gpui::FontWeight::SEMIBOLD).child(format!("#{} {}", t.id, t.title)))
             .child(div().flex().gap_2().child(badge(t.shown_status(), status_color(&t.status)))
                 .when(t.running, |d| d.child(badge("● running", 0xa6e3a1))))
-            .child(field("repo", &t.repo))
-            .child(field("agent", &t.agent))
-            .child(field("base", &t.base))
-            .child(field("worktree", &t.worktree))
-            .child(field("PR", &t.pr))
-            .child(field("started", &t.started))
-            .child(field("waits for", &t.waits_for))
+            .children(t.shown_fields().into_iter().map(field))
             .child(div().h(px(1.)).bg(rgb(LINE)))
             // the Goal, as markdown: parsed on the background thread (data::load), only turned into elements here
             .child(div().flex().flex_col().gap_2().children(markdown::render(&t.doc, "details")))

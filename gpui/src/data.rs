@@ -83,6 +83,23 @@ impl Task {
     pub fn shown_status(&self) -> String {
         if self.running && !self.stage.is_empty() { format!("{} › {}", self.status, self.stage) } else { self.status.clone() }
     }
+
+    /// The rows of the board's details, in order: (label, value). A row without a value is left out, so the Goal
+    /// under them stays near the top; repo stays even when it is empty, to tell cards apart. The status is not one of
+    /// them: the details always show it, as a badge above.
+    pub fn shown_fields(&self) -> Vec<(&'static str, &str)> {
+        let all = [
+            ("repo", &self.repo),
+            ("agent", &self.agent),
+            ("base", &self.base),
+            ("worktree", &self.worktree),
+            ("PR", &self.pr),
+            ("started", &self.started),
+            ("waits for", &self.waits_for),
+        ];
+        all.into_iter().filter(|(label, value)| *label == "repo" || !value.is_empty())
+            .map(|(label, value)| (label, value.as_str())).collect()
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -410,6 +427,44 @@ mod next_tests {
         for s in ["Ready", "In progress", "Done", ""] {
             assert!(!opens_decision(s), "{s}");
         }
+    }
+}
+
+#[cfg(test)]
+mod field_tests {
+    use super::*;
+
+    /// A card as `tasks` makes it, with these values in the rows of its details.
+    fn card(values: [&str; 7]) -> Task {
+        let [repo, agent, base, worktree, pr, started, waits_for] = values.map(String::from);
+        Task {
+            id: "7".into(), num: 7, issues: "o/board".into(), title: "A card".into(), status: "Backlog".into(),
+            stage: String::new(), running: false, url: String::new(), doc: Arc::new(vec![]), log: String::new(),
+            updated: String::new(), repo, agent, base, worktree, pr, started, waits_for,
+        }
+    }
+
+    #[test]
+    fn with_no_values_only_repo_is_shown() {
+        assert_eq!(card([""; 7]).shown_fields(), [("repo", "")]);
+    }
+
+    #[test]
+    fn only_the_rows_with_a_value_are_shown_in_order() {
+        // a Backlog card that waits for another
+        assert_eq!(card(["o/r", "", "", "", "", "", "#3, #5"]).shown_fields(), [("repo", "o/r"), ("waits for", "#3, #5")]);
+        // an In progress card: no PR yet
+        assert_eq!(card(["o/r", "claude", "", "~/wt/7", "", "2026-01-02T03:04:05Z", ""]).shown_fields(),
+                   [("repo", "o/r"), ("agent", "claude"), ("worktree", "~/wt/7"), ("started", "2026-01-02T03:04:05Z")]);
+        // no repo: its row stays
+        assert_eq!(card(["", "claude", "", "", "", "", ""]).shown_fields(), [("repo", ""), ("agent", "claude")]);
+    }
+
+    #[test]
+    fn with_all_values_every_row_is_shown() {
+        assert_eq!(card(["o/r", "claude", "main", "~/wt/7", "https://x/pull/8", "2026-01-02T03:04:05Z", "#3"]).shown_fields(),
+                   [("repo", "o/r"), ("agent", "claude"), ("base", "main"), ("worktree", "~/wt/7"), ("PR", "https://x/pull/8"),
+                    ("started", "2026-01-02T03:04:05Z"), ("waits for", "#3")]);
     }
 }
 
