@@ -204,6 +204,11 @@ test('壊れた行だけの events.jsonl でも、ペインは出る', async ($,
   await ui.unmount()
 })
 
+test('見張り(task watch)の行は読み飛ばす', () => {
+  const stopped = 'watch: last check 2026-12-21 22:49 (3 days ago); it may have stopped\nhelp: run `task watch` again\n'
+  expect(parseList(LIST + stopped, '11:00')).toEqual(parseList(LIST, '11:00'))
+})
+
 test('task list が失敗したら、stdout の error: 行を理由として出す', async ($, on) => {
   mock.env(on, { HOME: '/home/me' })
   mock.clock(on, { now: 0 })

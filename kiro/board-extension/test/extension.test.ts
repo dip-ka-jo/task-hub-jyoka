@@ -350,6 +350,23 @@ test('task list が失敗したら、ビューとステータスバーに読め�
   }
 })
 
+test('見張りが止まっているかもしれない間だけ、ステータスバーが警告になり、次の確認で消える', async () => {
+  let line = 'watch: last check 22:49 (6 min ago); it may have stopped\nhelp: run `task watch` again\n'
+  const { seen, view, stop, refresh } = start(async () => ({ exitCode: 0, stdout: LIST + line, stderr: '' }))
+  try {
+    await refresh()
+    assert.match(seen.bars[0].text, /^\$\(warning\) 見張りが止まっているかもしれません \(最後の確認 22:49\) · task: 実行中2/)
+    assert.equal(seen.bars[0].backgroundColor.id, 'statusBarItem.warningBackground')
+    assert.equal(view()[0].label, '要対応 3')
+    line = 'watch: last check 22:56 (less than a min ago)\n'
+    await refresh()
+    assert.equal(seen.bars[0].text, '$(checklist) task: 実行中2 レビュー待ち1 止まり1')
+    assert.equal(seen.bars[0].backgroundColor, undefined)
+  } finally {
+    stop()
+  }
+})
+
 test('run がその場で投げても読めないと出し、次の更新でまた実行する', async () => {
   let runs = 0
   const { seen, stop, refresh } = start(() => { runs++; throw new Error('sync') })

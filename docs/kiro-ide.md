@@ -476,6 +476,8 @@ Claude Code の mod(`claude/task-board/`)と同じ役割で、`task list` と `e
 - 1 分ごとに読み直します。ビューの上の更新ボタンで、すぐに読み直せます。
 - `task list` が失敗したら、空のボードには見せません。ビューに「読めませんでした: 理由」、ステータスバーに
   「task: 読めない (理由)」と出します。
+- `task watch` が止まっていそうなときだけ、ステータスバーの先頭に「見張りが止まっているかもしれません (最後の確認 22:49)」と
+  出します。動かし直し方は `task list` に出ます([operations.md](operations.md#task-watch-が動いているかを見る))。
 - LLM を使いません。ふだん実行するのは `~/.local/bin/task list`(ホームを展開した絶対パス)だけです。
   素の `task` は Ready のカードを開始するので呼びません。判断の画面(下)では、開いたときに `task show <番号> --json`、
   ボタンを押して確かめたときだけ `task merge`、`task send-back`、`task comment` を動かします。

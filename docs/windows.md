@@ -347,6 +347,7 @@ Get-Content $HOME\.local\state\task-hub\watch.log -Tail 20
 - State が `Running` なら動いています(スタートアップ フォルダーに置いた場合、この行はエラーになります。ログだけで確かめます)
 - ログの最後に `starting task watch` と `watch: checking https://github.com/... every 60s` が出ていれば正常です
 - そのあとは、カードを始めたときやエラーのときだけ書きます。**何もない間は何も増えません**(止まっているわけではありません)
+- `task list` の `watch: last check ...` の行に、最後の確認の時刻が出ます。止まっていそうなら `it may have stopped` と付きます
 - ログの最後が `error:` なら、1 分ごとに始め直しています。手順 11 を見ます
 
 最後に、ボードで 1 枚のカードを Ready に移します。1 分ほどで In progress になれば完了です。

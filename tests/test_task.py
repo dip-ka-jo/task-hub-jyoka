@@ -1866,6 +1866,155 @@ class TaskTest(unittest.TestCase):
         self.assertIn("started[1]", out)
         self.assertEqual(self.wait(tid), "In review")
 
+    # --- the mark of a watch that goes round (watch.json) ---
+
+    def watch_json(self, **changes):
+        """What the mark says; with changes, written back (None drops a key)."""
+        f = self.root / ".local/state/task-hub/watch.json"
+        mark = json.loads(f.read_text()) if f.exists() else {}
+        if changes:
+            mark = {k: v for k, v in {**mark, **changes}.items() if v is not None}
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(json.dumps(mark))
+        return mark
+
+    def watch_said(self, *args):
+        """The lines `task list` adds for the watch; the rest of it must be as without them."""
+        lines = self.task("list", *args).splitlines()
+        first = next((i for i, line in enumerate(lines) if line.startswith("watch: ")), len(lines))
+        self.assertTrue(lines[0].startswith("counts: "), lines)
+        self.assertTrue(lines[first - 1].startswith("needs_you: "), lines)
+        return lines[first:]
+
+    def test_list_says_when_the_watch_last_checked_and_nothing_where_it_never_ran(self):
+        self.new()
+        self.assertEqual(self.watch_said(), [])
+        self.assertNotIn("watch: ", self.task())
+        self.assertFalse((self.root / ".local/state/task-hub/watch.json").exists())  # only the watch writes it
+        self.env["TASK_WATCH_ONCE"] = "1"
+        self.task("watch")
+        clock = r"(\d{4}-\d\d-\d\d )?\d\d:\d\d"
+        [line] = self.watch_said()
+        self.assertRegex(line, rf"^watch: last check {clock} \(less than a min ago\)$")
+        self.assertRegex(self.task(), rf"\nwatch: last check {clock} \(less than a min ago\)\nhelp\[3\]:")
+        self.assertIn("\nwatch: last check ", self.task("list", "--watch"))
+        t = time.time()
+        self.watch_json(checked_at=t - 130, alive_at=t - 130)
+        self.assertRegex(self.watch_said()[0], rf"^watch: last check {clock} \(2 min ago\)$")
+        self.watch_json(checked_at=t - 3.5 * 86400, alive_at=t - 3.5 * 86400)
+        line, help_ = self.watch_said()
+        self.assertRegex(line, r"^watch: last check \d{4}-\d\d-\d\d \d\d:\d\d \(3 days ago\); it may have stopped$")
+        self.assertRegex(help_, r"^help: .*task watch.*delete ~/\.local/state/task-hub/watch\.json$")
+        if sys.platform == "darwin":  # kept by launchd: its restart
+            plist = self.root / "Library/LaunchAgents/com.task-hub.watch.plist"
+            plist.parent.mkdir(parents=True)
+            plist.write_text("")
+            self.assertIn(f"`launchctl kickstart -k gui/{os.getuid()}/com.task-hub.watch`", self.watch_said()[1])
+        self.task("watch")  # the next check: said no more
+        self.assertEqual(len(self.watch_said()), 1)
+
+    def test_list_tells_a_watch_stuck_in_a_check_after_five_minutes(self):
+        self.new()
+        self.hanging_gh("items(first: 100", skip=1)  # the cards query of the check
+        del self.env["TASK_NET_SECONDS"]
+        p = subprocess.Popen([str(BIN), "watch"], env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             stdin=subprocess.DEVNULL)
+        try:
+            self.wait_for(lambda: self.hung_pids() and self.watch_json().get("alive_at"))
+            self.assertRegex(self.watch_said()[0], r"^watch: started .*, no check finished yet$")
+            t = time.time()
+            self.watch_json(started=t - 400, alive_at=t - 290)
+            self.assertNotIn("stopped", self.watch_said()[0])
+            self.watch_json(alive_at=t - 310)
+            self.assertRegex(self.watch_said()[0], r"\(6 min ago\), no check finished yet; it may have stopped$")
+            self.watch_json(checked_at=t - 400)
+            self.assertRegex(self.watch_said()[0], r"^watch: last check .* \(6 min ago\); it may have stopped$")
+            # stuck for longer than a week, its process still there: it goes on being said
+            self.watch_json(checked_at=t - 30 * 86400, started=t - 30 * 86400, alive_at=t - 30 * 86400)
+            self.assertIn("(30 days ago); it may have stopped", self.watch_said()[0])
+        finally:
+            p.kill()
+            p.wait(timeout=20)
+            for pid in self.hung_pids():
+                with contextlib.suppress(OSError):
+                    os.kill(pid, signal.SIGKILL)
+        self.assertEqual(self.watch_said(), [])  # gone for more than a week: the person gave it up
+
+    def test_a_long_check_that_goes_on_is_not_a_stopped_watch(self):
+        self.new()
+        self.env["TASK_WATCH_ONCE"] = "1"
+        self.task("watch")
+        t = time.time()
+        self.watch_json(checked_at=t - 1500, alive_at=t - 200)  # GitHub timeouts, one after another
+        self.assertRegex(self.watch_said()[0], r"\(25 min ago\); the next one is still going on$")
+        self.watch_json(alive_at=t - 590, wait=600)  # a clone may take ten minutes
+        self.assertNotIn("stopped", self.watch_said()[0])
+        self.watch_json(alive_at=t - 670)
+        self.assertIn("stopped", self.watch_said()[0])
+
+    def test_the_watch_marks_each_step_of_a_check(self):
+        task = self.load_bin()
+        t = time.time()
+        with unittest.mock.patch.object(task.time, "time", lambda: t):
+            task.run("true")
+            self.assertEqual(self.watch_json(), {})  # any other command leaves no mark
+            task._watching.update(pid=1, checked_at=t - 900, alive_at=0, wait=0)
+            task.run("true")
+            self.assertEqual(self.watch_json(), {"pid": 1, "checked_at": t - 900, "alive_at": t, "wait": 0})
+            t += 10
+            task.run("true")
+            self.assertEqual(self.watch_json()["alive_at"], t - 10)  # not at every command
+            task.run("true", timeout=600)
+            self.assertEqual((self.watch_json()["alive_at"], self.watch_json()["wait"]), (t, 600))
+            t += 1
+            task.run("true")
+            self.assertEqual((self.watch_json()["alive_at"], self.watch_json()["wait"]), (t, 0))
+
+    def test_a_watch_github_fails_goes_round_and_list_says_so_with_the_error(self):
+        self.new()
+        self.env["TASK_WATCH_ONCE"] = "1"
+        self.task("watch")
+        t = time.time()
+        self.watch_json(checked_at=t - 4000, alive_at=t - 4000)
+        self.save_db({**self.gh(), "down": "item-list"})
+        for command in (["list"], []):
+            out = self.task(*command, code=1)
+            self.assertRegex(out, r"(?m)^watch: .*\(1 hour ago\); it may have stopped\nhelp: .*\nerror: ")
+        self.assertIn("error: ", self.task("watch"))
+        out = self.task("list", code=1)
+        self.assertRegex(out, r"^watch: last check .* \(less than a min ago\)\nerror: ")
+
+    def test_list_is_unchanged_by_a_watch_mark_it_cannot_read(self):
+        self.new()
+        plain = self.task("list")
+        f = self.root / ".local/state/task-hub/watch.json"
+        t = time.time()
+        for text in ("", "{", "[]", "null", "\udcff", '{"checked_at": "x"}', '{"checked_at": NaN}', '{"checked_at": true}',
+                     '{"checked_at": -Infinity}', '{"checked_at": 1}', '{"checked_at": 1, "pid": "x"}',
+                     json.dumps({"checked_at": t + 7200, "started": t - 9000, "alive_at": t + 7200})):
+            f.write_text(text, errors="surrogateescape")
+            self.assertEqual(self.task("list"), plain, text)
+        f.unlink()
+        f.mkdir()  # cannot be written either: the watch goes on
+        self.env["TASK_WATCH_ONCE"] = "1"
+        self.task("watch")
+        self.assertEqual(self.task("list"), plain)
+
+    def test_ctrl_c_takes_the_watch_mark_away_and_a_kill_leaves_it(self):
+        self.new()
+        for sig, left in ((signal.SIGINT, False), (signal.SIGTERM, True)):
+            (self.root / ".local/state/task-hub/watch.json").unlink(missing_ok=True)
+            p = subprocess.Popen([str(BIN), "watch"], env=self.env, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+            try:
+                self.wait_for(lambda: self.watch_json().get("checked_at"))
+                p.send_signal(sig)
+                p.wait(timeout=20)
+            finally:
+                p.kill()
+                p.wait(timeout=20)
+            self.assertEqual(bool(self.watch_said()), left)
+
     # --- a gh that never answers (a sleep and wake of the machine leaves a connection that is gone) ---
 
     def hanging_gh(self, match, after=False, skip=0):

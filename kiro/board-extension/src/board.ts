@@ -7,6 +7,8 @@ import {
 } from '../../../claude/task-board/hooks/panel.ts'
 import { decidable } from './report.ts'
 
+// `watchStopped`: when `task watch` last checked, only while `task list` says it may have stopped.
+export type Seen = Board & { watchStopped?: string }
 export type Outcome = { exitCode: number; stdout: string; stderr: string }
 // The files besides `task list`; one that is missing or unreadable is ''.
 export type Files = { events: string; metrics: string; ini: string }
@@ -42,9 +44,18 @@ const http = (url: string): boolean => /^https?:\/\//.test(url)
 // A URL as a Markdown link target: what would end it early, percent-encoded (encodeURIComponent keeps the parentheses).
 const href = (url: string): string => url.replace(/[()<> ]/g, ch => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`)
 
+// `task list`'s line on `task watch` (bin/task_hub.py watch_lines), which alone judges whether it stopped. An older
+// `task` prints none, and so does one where the watch never ran.
+const watchStopped = (stdout: string): { watchStopped?: string } => {
+  const m = stdout.match(/^watch: (last check|started) ([\d: -]+?) \(.*; it may have stopped\r?$/m)
+  return m ? { watchStopped: m[1] === 'started' ? `${m[2]} に開始、まだ確認なし` : `最後の確認 ${m[2]}` } : {}
+}
+
 // A failed run (non-zero exit, output without the counts line, or `reason` when it could not run at all) is never
 // an empty board.
-export const toBoard = (run: Outcome | { reason: string }, checkedAt: string): Board =>
+export const toBoard = (run: Outcome | { reason: string }, checkedAt: string): Seen =>
+  'reason' in run ? readBoard(run, checkedAt) : { ...readBoard(run, checkedAt), ...watchStopped(run.stdout) }
+const readBoard = (run: Outcome | { reason: string }, checkedAt: string): Board =>
   'reason' in run ? { counts: {}, cards: [], checkedAt, error: run.reason }
   : run.exitCode !== 0 ? { counts: {}, cards: [], checkedAt, error: failure(run.exitCode, run.stdout, run.stderr) }
   : !/^counts:/m.test(run.stdout) ? { counts: {}, cards: [], checkedAt, error: 'task list の出力に counts: の行がありません' }
@@ -111,8 +122,17 @@ export const badge = (board: Board | null): Badge => {
   return n > 0 ? { value: n, tooltip: `要対応 ${n} 件` } : undefined
 }
 
+// A watch that may have stopped comes first: a narrow window cuts the end of the text.
+export const statusBar = (board: Seen | null): Bar => {
+  const bar = boardBar(board)
+  if (!board?.watchStopped) return bar
+  const said = `見張りが止まっているかもしれません (${board.watchStopped})`
+  return { text: `$(warning) ${said} · ${bar.text.replace(/^\$\([\w-]+\) /, '')}`, warning: true,
+    tooltip: `${said}。動かし直し方は、ターミナルの task list に出ます\n${bar.tooltip}` }
+}
+
 // summary() (shared with the Claude Code mod) names only the counts that are not 0.
-export const statusBar = (board: Board | null): Bar => {
+const boardBar = (board: Board | null): Bar => {
   if (!board) return { text: '$(checklist) task', tooltip: 'task-hub: 読み込み中', warning: false }
   const text = summary(board)
   if (board.error) {

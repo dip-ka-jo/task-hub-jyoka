@@ -289,6 +289,8 @@ Goal は `worker/DRIFT.md` の指示と対象の文書とコードです。エ�
 flowchart LR
     watch["task watch<br/>1 分ごと"] -- "GitHub から読む" --> gh[("GitHub")]
     watch -- "書く" --> cache[("board-cache.json")]
+    watch -- "確認の終わりと、途中の進み" --> mark[("watch.json")]
+    mark -- "最後の確認の時刻、止まっていそうか" --> panes
     panes["mod、Kiro の拡張<br/>1 分ごとに task list"] -- "90 秒以内なら" --> cache
     panes -- "古いときは 1 つの窓だけ" --> gh
     change["task-hub の変更<br/>set_status、task new など"] -- "印を付ける" --> stale[("board-cache.stale")]
