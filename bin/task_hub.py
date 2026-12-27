@@ -218,6 +218,11 @@ DIGEST_SENT = STATE / "digest.json"  # the local day `task watch` last sent the 
 UPDATE_EVERY, UPDATE_RETRY, UPDATE_TIMEOUT = 24 * 3600, 3600, 5
 EASY_SETUP_FIRST = (0, 12, 0)  # the first release the easy setup's installers put their clone on (docs/release.md)
 WATCH_LABEL = "com.task-hub.watch"  # the launchd job of docs/setup.md
+# when `task watch` last finished a check and last got on with one (watch_mark), so `task list` can say it stopped
+WATCH_MARK = STATE / "watch.json"
+WATCH_LATE = 300  # seconds without a finished check or a next step in one: it may have stopped
+WATCH_MARK_EVERY = 30  # during a check the mark is written at most this often
+WATCH_FORGET = 7 * 24 * 3600  # a watch whose process is gone is spoken of this long: then the person gave it up
 # Kiro reads these only as copies, never links (docs/kiro-ide.md): `task update` copies them again
 KIRO_COPIES = {"kiro-hook": ("kiro/hooks/task-hub-events.json", ".kiro/hooks/task-hub-events.json"),
                "kiro-workflow": ("kiro/workflows/task-hub-events.workflow.json",
@@ -231,7 +236,7 @@ RUN_KEYS = ["repo", "title", "agent", "base", "branch", "started", "pid", "works
             "research", "stage", "link", "link_project", "agent_pid", "agent_started", "head", "snap", "review_attempt",
             "interrupted", "resumes", "resumed", "resume_stage", "resumed_at", "session", "session_role", "budget",
             "paid_api", "over_budget", "limit_until", "limit_agent", "limit_waits", "resume_why", "comments_since",
-            "undelivered", "drafts"]
+            "undelivered", "drafts", "withheld"]
 # stage: where the run is (docs/design.md); never on GitHub or in EVENTS.
 # link: the team's Issue (`task share`) as launch read it, so finish adds its Closes without asking GitHub again.
 # agent_pid, agent_started: the agent running now (its own process group, agent_process), so what is left of it can be
@@ -254,9 +259,10 @@ RUN_KEYS = ["repo", "title", "agent", "base", "branch", "started", "pid", "works
 # undelivered: files in REPORTS (names, space-separated) with an earlier run's report that never reached the Issue, set
 # aside when this run started; drafts: those with a report of this run, set aside before its agent goes on and writes
 # it again. The run's comments name them (undelivered_line)
+# withheld: whose comments launch did not give this run (human_comments), {login: [links]}; the reports name them
 RUN_FRESH = ("agent_pid", "agent_started", "head", "snap", "review_attempt", "interrupted", "resumes", "resumed",
              "resume_stage", "resumed_at", "session", "session_role", "over_budget", "limit_until", "limit_agent",
-             "limit_waits", "resume_why", "undelivered", "drafts")
+             "limit_waits", "resume_why", "undelivered", "drafts", "withheld")
 MAX_RESUMES = 1  # a run that stops unexpectedly is resumed this often, then Blocked (decision 7); no setting
 RESUME_STAGES = ("preparing", "setup", "agent", "review", "retry", "finishing")  # the stages a run can go on from
 LIMITS = STATE / "limits"  # <agent>.json: until when that agent's usage limit holds back its runs (note_limit)
@@ -369,6 +375,7 @@ def kill_call(proc):
 def run(*cmd, cwd=None, check=False, timeout=None):
     """timeout: seconds; past it the call and its children are stopped and it raises RuntimeError. The write it
     was making may have reached the other side all the same: callers read the state again, never repeat it at once."""
+    watch_step_mark(timeout or 0)
     argv = [str(c) for c in cmd]
     if timeout is None:
         r = subprocess.run(argv, cwd=cwd, capture_output=True)
@@ -955,7 +962,8 @@ def config():
                  "merge": {"queue": "off", "prefix": "off", "checks": "all", "ci_minutes": str(CI_MINUTES),
                            "rerun": str(MERGE_RERUNS)},
                  "ide": {"open": ""}, "notify": {"events": NOTIFY_EVENTS, "ntfy": "", "ntfy_token": ""},
-                 "sandbox": {"mode": "off", "user": ""}, "autopilot": {"repos": ""}, "digest": {"at": ""}})
+                 "sandbox": {"mode": "off", "user": ""}, "autopilot": {"repos": ""}, "digest": {"at": ""},
+                 "comments": {}})
     try:
         c.read(CONFIG, encoding="utf-8-sig")  # Windows: Notepad may save it with a BOM
     except UnicodeDecodeError:
@@ -970,6 +978,30 @@ def config():
         fail(f"{home(CONFIG)} cannot be read: {why}",
              "fix that line: each [section] once, each name once in it, and every line `name = value`")
     return c
+
+
+def comments_from(repo, strict=False):
+    """The people besides you whose comments a card of repo passes on to its agent and reviewer: [comments] from, and
+    <repo>.from, as lower-case logins (GitHub's ignore case).
+    strict: a name or a login that does not read stops, whatever its repo (sync and the commands that start a card,
+    before anything changes); elsewhere it hears no one, so a config broken meanwhile never ends a run."""
+    heard = set()
+    for key, value in config()["comments"].items():  # configparser gives the names in lower case
+        m = re.fullmatch(r"(?:([\w.-]+/[\w.-]+)\.)?from", key)
+        if not m:
+            if not strict:
+                continue
+            fail(f"[comments] takes from and <owner>/<repo>.from; got {key!r}",
+                 f"fix it in {home(CONFIG)} (see docs/task-format.md)")
+        for login in filter(None, re.split(r"[,\s]+", value)):
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", login):  # _: the logins a company manages
+                if not strict:
+                    continue
+                fail(f"[comments] {key} takes GitHub logins (alice, bob); got {login!r}",
+                     f"fix it in {home(CONFIG)} (see docs/task-format.md)")
+            if m[1] in (None, (repo or "").lower()):
+                heard.add(login.lower())
+    return heard
 
 
 def board_config():
@@ -1897,6 +1929,8 @@ def report_comment(t, blocked="", report="", review="", pr="", auto_review=""):
 
 
 RESUMED_LINE = r"\n\nResumed once at [^\n]*"
+WITHHELD_LINE = r"\n\nComments not passed on: [^\n]*"
+WITHHELD_SHOWN = 10  # people, and links of each, that the line names: anyone may comment on a public PR
 
 
 def interrupted_text(why):
@@ -1915,26 +1949,45 @@ def resumed_line(t):
                     * bool(waits and not t.get("limit_until")))
 
 
+def withheld_line(t):
+    """The report's line on the comments this run was not given (human_comments), "" for none. The logins are in
+    backticks: a bare @name would notify them."""
+    withheld = t.get("withheld") or {}
+    if not withheld:
+        return ""
+    people = [f"{f'`@{who}`' if who else 'a deleted account'}, {len(links)} comment{'s' * (len(links) != 1)} "
+              f"({' '.join(links[:WITHHELD_SHOWN])}{' ...' * (len(links) > WITHHELD_SHOWN)})"
+              for who, links in list(withheld.items())[:WITHHELD_SHOWN]]
+    more = len(withheld) - len(people)
+    return (f"Comments not passed on: {'; '.join(people)}{f'; and {more} more people' if more else ''}. To use one: "
+            f"`task send-back {t['id']} \"Apply this: <link>\"`. To always hear someone: `[comments] from` in the config.")
+
+
 def run_lines(t, report):
-    """What a report comment says of the run after the report: resumed_line and undelivered_line."""
-    return "\n\n".join(filter(None, [resumed_line(t), undelivered_line(t, report)]))
+    """What a report comment says of the run after the report: resumed_line, undelivered_line, and withheld_line."""
+    return "\n\n".join(filter(None, [resumed_line(t), undelivered_line(t, report), withheld_line(t)]))
 
 
 def issue(t):
     """Body, labels, and task-hub comments of the task's Issue."""
     data = gh_json("issue", "view", t["id"], "--repo", board()["issues"], "--json", "body,state,comments,labels")
-    reports = [c["body"] for c in data.get("comments", []) if c["body"].startswith(REPORT_MARK)]
-    replans = [c["body"] for c in data.get("comments", []) if c["body"].startswith(REPLAN_MARK)]
+    # the next prompt carries the report and the replan: one that anyone else wrote, with task-hub's marker on it, is
+    # none. Someone of [comments] from may run task-hub on this board too
+    heard = comments_from(t.get("repo"))
+    own = [c for c in data.get("comments", []) if c.get("viewerDidAuthor") is True
+           or ((c.get("author") or {}).get("login") or "").lower() in heard]
+    reports = [c["body"] for c in own if c["body"].startswith(REPORT_MARK)]
+    replans = [c["body"] for c in own if c["body"].startswith(REPLAN_MARK)]
     # A public comment is not permission to edit or close another Issue with this account's credentials.
     links = [(m[1], c["body"]) for c in data.get("comments", [])
              if c["body"].startswith(LINK_MARK) and c.get("viewerDidAuthor") is True
              for m in [re.search(r"([\w.-]+/[\w.-]+#\d+)", c["body"])] if m]
     project = re.search(r"(?m)^Project: ([\w.-]+/\d+)\s*$", links[-1][1]) if links else None
-    reported = [c.get("createdAt") or "" for c in data.get("comments", []) if c["body"].startswith(REPORT_MARK)]
+    reported = [c.get("createdAt") or "" for c in own if c["body"].startswith(REPORT_MARK)]
     return {"body": data.get("body") or "", "state": data.get("state", ""), "report": reports[-1] if reports else "",
             "reported": reported[-1] if reported else "", "replans": replans, "link": links[-1][0] if links else "",
             "link_project": project[1] if project else "",
-            "own_comments": [c["body"] for c in data.get("comments", []) if c["body"].startswith((REPORT_MARK, REPLAN_MARK))],
+            "own_comments": [c["body"] for c in own if c["body"].startswith((REPORT_MARK, REPLAN_MARK))],
             "comments": [{"author": (c.get("author") or {}).get("login") or "", "createdAt": c.get("createdAt") or "",
                           "body": c.get("body") or ""} for c in data.get("comments") or []],
             "readiness": latest_readiness(data.get("comments") or []),
@@ -1942,15 +1995,38 @@ def issue(t):
             "research": any(label.get("name", "").lower() == RESEARCH_LABEL for label in data.get("labels") or [])}
 
 
+def signed_in():
+    """The login gh is signed in with. RuntimeError when it cannot be read: guessing would drop your own comments, or
+    pass on a stranger's."""
+    try:
+        login = (gh_json("api", "user") or {}).get("login")
+    except NetTimeout:  # no answer, not a refusal: the next check starts the card (sync)
+        raise
+    except (RuntimeError, ValueError) as e:
+        raise RuntimeError(f"cannot tell whose comments to pass on: `gh api user` failed: {e}") from None
+    if not login:
+        raise RuntimeError("cannot tell whose comments to pass on: `gh api user` gave no login")
+    return login
+
+
 def human_comments(t, since):
-    """What people wrote on the task's Issue and on its PR from `since` (the earlier run's start) on, oldest first:
+    """(what the people the card listens to wrote on the task's Issue and on its PR from `since` (the earlier run's
+    start) on, oldest first; what anyone else wrote there, as {login: [links]}, "" for a deleted account).
     Issue comments, and the PR's conversation comments, review bodies, and line comments (with their place).
-    task-hub's own comments (they start with "<!-- task-hub") and bots' are left out. REST, like pr_merged:
-    the first 100 of each kind changed since then is plenty for one re-run."""
+    The card listens to you (signed_in, asked only when there is a comment) and to [comments] from: on a public repo
+    anyone can comment, and a comment is an instruction to the agent. task-hub's own comments (they start with
+    "<!-- task-hub") and bots' are left out of both. REST, like pr_merged: the first 100 of each kind changed since
+    then is plenty for one re-run."""
     def human(c, at):
         user, body = c.get("user") or {}, (c.get("body") or "").strip()
-        return bool(at) and at >= since and body and not body.startswith("<!-- task-hub") \
+        return bool(at) and at >= since and body \
             and user.get("type") != "Bot" and not (user.get("login") or "").endswith("[bot]")
+
+    def login(c):
+        return (c.get("user") or {}).get("login") or ""
+
+    def marked(c):
+        return c["body"].strip().startswith("<!-- task-hub")
 
     def place(c):
         line, first, old = c.get("line"), c.get("start_line"), ""
@@ -1970,8 +2046,17 @@ def human_comments(t, since):
                   for r in gh_json("api", f"{pulls}/reviews?per_page=100") if r.get("state") != "PENDING"]
         found += [("PR line comment" + place(c), c, c.get("created_at"))
                   for c in gh_json("api", f"{pulls}/comments?since={since}&per_page=100")]
-    return sorted(([kind, (c.get("user") or {}).get("login") or "someone", at, c["body"].strip()]
-                   for kind, c, at in found if human(c, at)), key=lambda x: x[2])
+    found = sorted((x for x in found if human(x[1], x[2])), key=lambda x: x[2])
+    # only task-hub's own reports, as after most runs: nobody to tell apart. A second writer among them forged one
+    if all(marked(c) for _, c, _ in found) and len({login(c) for _, c, _ in found}) < 2:
+        return [], {}
+    heard = {signed_in().lower()} | comments_from(t.get("repo"))
+    withheld = {}
+    for _, c, _ in found:
+        if login(c).lower() not in heard:
+            withheld.setdefault(login(c), []).append(c.get("html_url") or "no link")
+    return [[kind, login(c), at, c["body"].strip()] for kind, c, at in found
+            if login(c).lower() in heard and not marked(c)], withheld
 
 
 def comments_text(comments):
@@ -2728,7 +2813,8 @@ def launch(t):
     # A start whose `_run` never began (its move to In progress timed out) told no one: from where that start read
     since = (earlier.get("comments_since", "") if never_ran(earlier) else earlier.get("started")) or i["reported"]
     t["comments_since"] = since
-    comments = comments_text(human_comments({**t, "pr": earlier.get("pr", "")}, since)) if since else ""
+    heard, withheld = human_comments({**t, "pr": earlier.get("pr", "")}, since) if since else ([], {})
+    comments, t["withheld"] = comments_text(heard), withheld or ""
     t["research"] = "yes" if i["research"] else ""
     write_rules(t, wt, i["body"])
     limits, paid = goal_budget(i["body"])
@@ -3278,7 +3364,7 @@ def build_prompt(t, i, comments=""):
              "", i["body"].strip()]
     if i["report"]:
         lines += ["", "# Earlier run", "", "An earlier run of this task stopped. Its report:", "",
-                  i["report"].replace(REPORT_MARK, "").strip()]
+                  re.sub(WITHHELD_LINE, "", i["report"]).replace(REPORT_MARK, "").strip()]
         if report_parts(i["report"]).get("Suggested instructions"):
             lines += ["", "Its Suggested instructions were there for the human to check before moving the card to "
                           "Ready again: follow them, unless the Goal or a comment since says otherwise."]
@@ -7026,6 +7112,7 @@ def sync(started_here=False):
     autopilot = autopilot_config()
     readiness = readiness_mode()
     limits = limit_resume(strict=True)
+    comments_from("", strict=True)
     lines, changed, errors = [], [], []
     open_ = tasks()
     queued = {e["id"] for e in read_queue()} if merge["queue"] else set()
@@ -7703,6 +7790,98 @@ def releases_url(tag):
     return f"https://github.com/{lib_repo()}/releases/tag/{tag}"
 
 
+_watching = {}  # in a `task watch` process, once its checks began: what WATCH_MARK says; empty in every other process
+
+
+def watch_mark(**changes):
+    """Write WATCH_MARK: {pid, started, checked_at, alive_at, wait}, times in UNIX seconds. checked_at: the last finished
+    check, also one GitHub failed in. alive_at: the last sign of the watch, wait: how long the call it then began may take."""
+    _watching.update(changes)
+    write_cache(WATCH_MARK, json.dumps(_watching))
+
+
+def watch_step_mark(wait):
+    """The watch is about to run a command, so the one before it ended: a check may take long (a card per GitHub
+    timeout, a big clone) and still go on. Only the main thread's commands say so."""
+    if not _watching or threading.current_thread() is not threading.main_thread():
+        return
+    if abs(time.time() - _watching["alive_at"]) >= WATCH_MARK_EVERY or wait > WATCH_LATE - 60 or _watching["wait"]:
+        watch_mark(alive_at=time.time(), wait=wait)
+
+
+def forget_watch():
+    """Ctrl-C: the person stopped the watch and knows it, so nobody is told. Not when another watch wrote the mark."""
+    if read_json(WATCH_MARK).get("pid") == os.getpid():
+        with contextlib.suppress(OSError):
+            WATCH_MARK.unlink(missing_ok=True)
+
+
+def watch_runs(pid):
+    """Whether pid is still a `task watch`."""
+    if isinstance(pid, bool) or not isinstance(pid, int) or not 0 < pid < 2 ** 31:
+        return False
+    command = windows_command_line(pid) if WINDOWS else run("ps", "-p", pid, "-o", "command=").stdout
+    return bool(re.search(r"\swatch\s*$", command))
+
+
+def ago(seconds):
+    if seconds < 60:
+        return "less than a min ago"
+    for size, unit in ((24 * 3600, "day"), (3600, "hour")):
+        if seconds >= size:
+            n = int(seconds // size)
+            return f"{n} {unit}{'s' * (n > 1)} ago"
+    return f"{int(seconds // 60)} min ago"
+
+
+def watch_lines():
+    """When `task watch` last checked the board, in one line, and when it seems to have stopped the next step in another.
+    Nothing where it never ran, after Ctrl-C, or when WATCH_MARK cannot be made sense of. The Kiro extension reads the
+    line (kiro/board-extension/src/board.ts); neither may begin with two spaces, as a card's row does."""
+    mark, t = read_json(WATCH_MARK), time.time()
+
+    def at(key):  # a minute ahead: the clock was just set
+        v = mark.get(key)
+        return v if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 < v <= t + 60 else None
+
+    checked, started = at("checked_at"), at("started")
+    seen = checked or started
+    if not seen or (mark.get("checked_at") is not None and not checked):
+        return []
+    wait = mark.get("wait")
+    wait = wait if isinstance(wait, (int, float)) and 0 <= wait <= 3600 else 0
+    silent = t - max(seen, at("alive_at") or 0)
+    late = silent > max(WATCH_LATE, wait + 60)
+    if late and silent > WATCH_FORGET and not watch_runs(mark.get("pid")):
+        return []
+    when = datetime.datetime.fromtimestamp(seen)
+    when = when.strftime("%H:%M" if when.date() == datetime.date.today() else "%Y-%m-%d %H:%M")
+    line = f"watch: last check {when} ({ago(t - seen)})" if checked else \
+        f"watch: started {when} ({ago(t - seen)}), no check finished yet"
+    if not late:
+        return [line + ("; the next one is still going on" if checked and t - checked > WATCH_LATE else "")]
+    if WINDOWS:
+        restart = "run windows\\install.ps1 -Watch, or `task watch` again where you ran it"
+    elif sys.platform == "darwin" and (Path.home() / f"Library/LaunchAgents/{WATCH_LABEL}.plist").exists():
+        restart = f"restart it with `launchctl kickstart -k gui/{os.getuid()}/{WATCH_LABEL}`"
+    else:
+        restart = "stop it (Ctrl-C) if it is still open, and run `task watch` again"
+    return [f"{line}; it may have stopped",
+            f"help: {restart}; if you stopped it on purpose, delete {home(WATCH_MARK)}"]
+
+
+@contextlib.contextmanager
+def watch_lines_on_error():
+    """GitHub cannot be read: whether the watch still goes round is worth knowing then too, before the error."""
+    try:
+        yield
+    except RuntimeError:
+        lines = watch_lines()
+        if lines:
+            out(*lines)
+        raise
+
+
 def restart_watch():
     """Restart the `task watch` launchd keeps running, so it runs the new code. Runs in progress keep theirs."""
     if WINDOWS:  # no launchd: the watch is windows/install.ps1 -Watch's scheduled task (or Startup shortcut)
@@ -7993,7 +8172,8 @@ def note_install_copy(key, dest):
 # ---------- commands ----------
 
 def cmd_home(_):
-    lines, board_ = sync(started_here=True)
+    with watch_lines_on_error():
+        lines, board_ = sync(started_here=True)
     counts = {s: sum(t["status"] == s for t in board_) for s in STATUSES if s != DONE}  # Done is not fetched
     active = board_
     out(f"bin: {home(BIN)}",
@@ -8001,7 +8181,8 @@ def cmd_home(_):
         f"board: {board()['url']}",
         "counts: " + ", ".join(f"{s}={n}" for s, n in counts.items()), *lines)
     active = [{**t, "status": shown_status(t)} if t.get("limit_until") else t for t in active]  # when it goes on
-    out(*table("tasks", active, ["id", "title", "status", "agent", "waits_for"]) if active else ["tasks: 0 open tasks"])
+    out(*(table("tasks", active, ["id", "title", "status", "agent", "waits_for"]) if active else ["tasks: 0 open tasks"]),
+        *watch_lines())
     needs_you = StatusLifecycle.needs_user_count(counts)
     out("help[3]:",
         f"  {needs_you} task(s) need you (Backlog to approve, In review, Blocked)",
@@ -8020,9 +8201,10 @@ def cmd_list(a):
     if a["watch"]:
         return list_watch(max_age)
     check = UpdateCheck()  # asks origin while GitHub is read
-    lines = list_lines(listed(tasks(max_age=max_age)))
+    with watch_lines_on_error():
+        lines = list_lines(listed(tasks(max_age=max_age)))
     newest = check.newer()
-    out(*lines, *([update_line(newest)] if newest else []))
+    out(*lines, *watch_lines(), *([update_line(newest)] if newest else []))
 
 
 def listed(board_):
@@ -8087,6 +8269,7 @@ def list_watch(max_age):
                 last = {t["id"]: shown_status(t) for t in board_}
             except RuntimeError as e:  # a GitHub hiccup must not end the watch
                 lines = [f"error: {e}"]
+            lines += watch_lines()
             if terminal:
                 out(f"{CLEAR_SCREEN}== {local_now()} (every {WATCH_SECONDS}s, read only; Ctrl-C to stop)", *lines)
             else:
@@ -8192,16 +8375,30 @@ def events_next(a, wanted):
 
 
 def cmd_watch(_):
-    board(), parallel(), autopilot_config(), digest_at()  # fail fast on a bad config
+    try:
+        watch_loop()
+    except KeyboardInterrupt:
+        forget_watch()
+        raise
+
+
+def watch_loop():
+    board(), parallel(), autopilot_config(), digest_at(), comments_from("", strict=True)  # fail fast on a bad config
     try:
         trigger_config()
     except ValueError as e:
         fail(str(e), f"fix [triggers] in {home(CONFIG)} (see docs/triggers.md)")
     out(f"watch: checking {board()['url']} every {WATCH_SECONDS}s (Ctrl-C to stop)")
+    if watch_lines():  # the last check stays: a watch that dies before its first check, again and again, must not look alive
+        mark = {k: v for k, v in read_json(WATCH_MARK).items() if k in ("started", "checked_at")}
+    else:
+        mark = {"started": time.time()}
+        write_cache(WATCH_MARK, json.dumps({**mark, "pid": os.getpid()}))
     try:  # afterwards, each card that gets Done checks again
         out(*archive_lines(archive_overflow()))
     except RuntimeError as e:
         out(f"error: archiving old Done cards: {e}")
+    _watching.update({**mark, "pid": os.getpid(), "alive_at": 0, "wait": 0})
     while True:
         config.cache_clear()  # pick up edits between checks, while each check uses one configuration
         check = UpdateCheck()
@@ -8227,11 +8424,13 @@ def cmd_watch(_):
             traceback.print_exc()
         if lines:
             out(f"== {now()}", *lines)
+        watch_mark(checked_at=time.time(), alive_at=time.time(), wait=0)
         if os.environ.get("TASK_WATCH_ONCE"):  # tests
             return
         try:
             time.sleep(WATCH_SECONDS)
         except KeyboardInterrupt:
+            forget_watch()
             return
 
 
@@ -9149,7 +9348,7 @@ def cmd_start(a):
         return
     if t["status"] not in StatusLifecycle.startable_explicitly:
         fail(f"task {t['id']} is {t['status']}; only Backlog or Blocked tasks can be started")
-    parallel()  # a bad config stops before the card moves
+    parallel(), comments_from("", strict=True)  # a bad config stops before the card moves
     if a["agent"]:
         set_text(t, "Agent", a["agent"])
     set_status(t, READY)
@@ -9236,7 +9435,7 @@ def cmd_send_back(a):
              why or None)
     if t["running"]:  # a replanner after Blocked, or the merge queue's conflict fix in its worktree
         fail(f"task {t['id']} is still running ({t.get('stage') or 'starting'})", "send it back once it has finished")
-    parallel()  # a bad config stops before anything changes
+    parallel(), comments_from("", strict=True)  # a bad config stops before anything changes
     before = t["status"]
     url = human_comment(t, text)  # first: the comment is on the Issue whatever fails next
     queued = any(e["id"] == t["id"] for e in read_queue())

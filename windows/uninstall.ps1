@@ -126,6 +126,7 @@ function Stop-Watch {
     Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
   }
   if ([IO.File]::Exists($Startup)) { Remove-Item -LiteralPath $Startup }
+  Remove-Item -LiteralPath (Join-Path $State 'watch.json') -ErrorAction SilentlyContinue  # else `task list` says it stopped
 }
 
 function Remove-UserPath($dir) {

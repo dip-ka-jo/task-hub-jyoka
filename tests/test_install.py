@@ -2060,9 +2060,12 @@ class InstallTest(unittest.TestCase):
         self.assertIn("    Project: https://github.com/users/alice/projects/1/settings の一番下「Delete this project」", lines)
         self.assertEqual(lines[-1], "次にすること: 消してよければ、sh kiro/uninstall.sh --yes を実行してください")
 
+        mark = self.home / ".local/state/task-hub/watch.json"
+        mark.write_text("{}")
         lines = self.uninstall(yes=True)
         self.assertFalse([line for line in lines if line.startswith("消せませんでした")], lines)
         self.assertEqual(lines[-1], "次にすること: Kiro を再起動してください(/task と /chief、フック、ワークフローが外れます)")
+        self.assertFalse(mark.exists(), "no warning about the watch the person gave up")
         left = self.snapshot()
         for rel, text in mine.items():  # the user's own files, as they were
             self.assertEqual(left.pop(rel), text.encode(), rel)

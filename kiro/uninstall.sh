@@ -106,7 +106,7 @@ unkiro_extension() {  # $1: that CLI
 unlaunchd() {  # $1: the plist. Stops task watch first
   domain=gui/$(id -u)
   ! launchctl print "$domain/$LAUNCHD_LABEL" >/dev/null 2>&1 || launchctl bootout "$domain/$LAUNCHD_LABEL" || return
-  rm -f "$1" "$STATE_DIR/launchd-stale"
+  rm -f "$1" "$STATE_DIR/launchd-stale" "$STATE_DIR/watch.json"  # watch.json: else `task list` says it stopped
 }
 unslack_triage() {  # $1: the plist. Stops the program that waits for the key of Slack triage first
   domain=gui/$(id -u)

@@ -135,6 +135,8 @@ triggered[2]{id,trigger,status,title}:
   ボードの外で、誰かが書いたものです。エージェントに渡す前に、あなたが読んで Ready に移します
 - Issue のカードの Goal は、Issue へのリンクと「リポジトリへの変更でなければ何もせずレポートに書く」という指示です。
   Issue の本文はカードにコピーしません
+- Issue のカードのエージェントは、リンク先の Issue とコメントを自分で読みます。`[comments]` の設定
+  ([task-format.md](task-format.md#聞く人を決めるcomments))では、ほかの人の文を読むことは防げません
 - ボードの Issue リポジトリ(`[board] issues`)は `issues` に書けません。その Issue はもともとタスクだからです
 - `[autopilot]`([autopilot.md](autopilot.md))に書いたリポジトリのカードは、トリガーで作ったものも、人が読む前に
   Ready に移ります。Issue を書ける人を信頼できるリポジトリだけを `[autopilot]` に書きます

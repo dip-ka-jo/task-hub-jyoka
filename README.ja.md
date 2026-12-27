@@ -124,6 +124,7 @@ agent = claude
 ([詳しく](docs/task-format.md#差し戻しの後のレビューrunner-re_review))。
 文書だけを変えた PR は、Goal と差分だけを読む軽い確かめにします。`light_review = off` なら全部を読むレビューにします
 ([詳しく](docs/task-format.md#docs-だけの変更の軽い確かめrunner-light_review))。
+PR のコメントは、あなたと `[comments] from` に書いた人の分だけがエージェントに渡ります([詳しく](docs/task-format.md#聞く人を決めるcomments))。
 GitHub Project の準備(列と欄)、スキルのインストール、常駐のさせ方は [docs/setup.md](docs/setup.md) にあります。
 
 ## 使い方
@@ -137,6 +138,7 @@ GitHub Project の準備(列と欄)、スキルのインストール、常駐の
 | **ターミナルだけ** | `task new` で登録、`task start <番号>` で開始、`task list` で様子を見ます |
 
 Ready のカードを自動で始めるには、`task watch` を動かしておきます(1 分ごとに確認)。
+最後の確認の時刻は `task list` に出て、[止まっていそうなら知らせます](docs/operations.md#task-watch-が動いているかを見る)。
 設定に `[triggers]` を書くと、`task watch` は CI の失敗、あなたに割り当てられた Issue、繰り返しの目標のカードを
 自分で作ります。カードは Backlog に入り、承認するのはあなたです([docs/triggers.md](docs/triggers.md))。
 繰り返しの目標は drift report にもできます。文脈を持たないエージェントが、文書とコードの食い違いを一覧にします。

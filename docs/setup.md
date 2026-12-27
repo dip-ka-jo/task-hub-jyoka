@@ -409,8 +409,9 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.task-hub.watch.plist
 # 動いているか確認する
 launchctl print gui/$(id -u)/com.task-hub.watch
 
-# 止めて登録も外す
+# 止めて登録も外す(2 行目は、task list に「止まったかもしれない」と出さないため)
 launchctl bootout gui/$(id -u)/com.task-hub.watch
+rm -f ~/.local/state/task-hub/watch.json
 
 # その場で再起動する(plist を書き換えたあとや、更新後に効かせるとき)
 launchctl kickstart -k gui/$(id -u)/com.task-hub.watch

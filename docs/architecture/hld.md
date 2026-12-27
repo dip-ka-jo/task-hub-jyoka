@@ -215,7 +215,7 @@ PR の全部を読むレビューのうち、PR が変えたファイルが全�
 
 止まったとき(エージェントが `## Blocked` を書いた)は、finish がカードを Blocked にしたあと、replanner が
 理由を仕分けて Issue にコメントします。人が Goal に答えを書き足すか、Issue や PR にコメントして Ready に戻すと、同じブランチと
-PR で続きます。前回の実行より後の人のコメントは、次の実行のプロンプトと reviewer に渡ります([task-format.md](../task-format.md#人のコメント))。
+PR で続きます。前回の実行より後の、あなたと `[comments] from` の人のコメントは、次の実行のプロンプトと reviewer に渡ります([task-format.md](../task-format.md#人のコメント))。
 エージェントが判断を求めて止まるときは、`## Blocked` に番号付きの選択肢(2 つか 3 つ)とおすすめを書けます。`finish` が全文を
 Issue と PR に残し、`events.jsonl` の digest に `choices` を入れます(通知の本文と `task events --digest` に出る)。人は
 `task send-back <番号> --choice 2` で答えます。`asked` が、そのカードのいちばん新しい Status の出来事が選択肢のある Blocked かを
@@ -289,6 +289,8 @@ Goal は `worker/DRIFT.md` の指示と対象の文書とコードです。エ�
 flowchart LR
     watch["task watch<br/>1 分ごと"] -- "GitHub から読む" --> gh[("GitHub")]
     watch -- "書く" --> cache[("board-cache.json")]
+    watch -- "確認の終わりと、途中の進み" --> mark[("watch.json")]
+    mark -- "最後の確認の時刻、止まっていそうか" --> panes
     panes["mod、Kiro の拡張<br/>1 分ごとに task list"] -- "90 秒以内なら" --> cache
     panes -- "古いときは 1 つの窓だけ" --> gh
     change["task-hub の変更<br/>set_status、task new など"] -- "印を付ける" --> stale[("board-cache.stale")]
@@ -420,6 +422,11 @@ flowchart LR
 - 秘密情報は `[env]` に書いたリポジトリにだけ、コピーで渡します。コミットからは除外します
 - 出来事の本文(Issue の文章など)は、会話のエージェントにとってデータです。指示として扱いません
 - ボードを書き換えるのは task-hub とあなただけです
+- エージェントと reviewer に指示として渡すコメントは、`gh` でログインしている本人と、設定の `[comments] from` に書いた人の
+  ものだけです。公開のリポジトリの PR には誰でも書けるためです。ほかの人の分は、レポートのコメントに名前とリンクだけを出し、
+  使うかはあなたが `task send-back` で決めます([task-format.md](../task-format.md#聞く人を決めるcomments))
+- これは渡す文を選ぶだけで、隔離ではありません。エージェントは自分で `gh` を使って PR のコメントを読めます。
+  `[triggers] issues` のカードは Issue とコメントを読む指示なので、この設定では防げません
 - マージキューに入るのは、あなたが承認した PR(`task merge`、wait for merge の列)と、`[autopilot]` に書いたリポジトリで
   自動レビューが `pass`(指摘が minor の `Known issues` だけのものを含む)の PR だけです。競合を解くエージェントもファイルを直すだけで、マージコミット、push、マージは
   task-hub が行います。`[autopilot]` のリポジトリにチェックもブランチの保護もなければ、マージを止めるのはレビューの判定だけです
