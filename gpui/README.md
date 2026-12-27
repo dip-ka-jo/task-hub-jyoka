@@ -191,6 +191,12 @@ command the installed release does not have yet (`task comment` and `task send-b
   mixed Japanese and Latin text is shaped wider than that, so the "…" itself was sometimes clipped, and flag and family
   emoji were cut inside. `src/one_line.rs` is a small `Element` that shapes the text at its final width and cuts it
   between grapheme clusters, with tests. Every one-line text that may not fit goes through it: `one_line(text)`.
+  gpui's "…" can also crash on Japanese text that is measured twice (`src/one_line.rs` says how), one more reason to
+  keep to `one_line`.
+- **Highlight ranges must be in order and must not overlap.** `StyledText::with_highlights` does not check it. Nested
+  marks (`code` inside **bold**) gave it overlapping ranges, so the text runs came out longer than the text, and the app
+  crashed when one ended inside a Japanese character (`end byte index … is not a char boundary`). `highlights()` in
+  `src/markdown.rs` cuts the marks into separate pieces and merges the styles over each.
 - **Optimize dependencies in debug builds.** With gpui unoptimized, a key press took about 1 s to show. With
   `[profile.dev.package."*"] opt-level = 2` in `Cargo.toml`, it takes about 70 ms, measured key to screen. Zed's own
   repo does the same.

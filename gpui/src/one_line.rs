@@ -7,6 +7,10 @@
 //!     Mixed Japanese and Latin text is shaped wider than that sum, so the "…" itself can be clipped; and a flag or a
 //!     family emoji is cut inside.
 //!
+//! gpui's own "…" can also crash the app: `truncate_line` shortens the element's text runs and leaves them so. When the
+//! same text is measured again at another width, the runs no longer match it, and their end can fall inside a Japanese
+//! character ("not a char boundary"). So no text here uses it. gpui 0.3.0 cuts a copy of the runs instead.
+//!
 //! So this element shapes the text itself, and cuts it in `prepaint`, when its final width is known.
 
 use gpui::{
