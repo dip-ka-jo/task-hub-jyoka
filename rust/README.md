@@ -52,6 +52,31 @@ read only (see below).
 
 In a terminal narrower than 110 columns, the details go under the board. In a short one, the events take fewer rows.
 
+### The details: does this card move by itself?
+
+The details show the card's status, repo and agent, then two lines on whether it moves without you, then its Issue, PR,
+what it waits for and its last event.
+
+| Line | What it says | Examples |
+|---|---|---|
+| `autopilot` | `on` when the card's Target repo is in `[autopilot] repos` of config.ini (in any case) and its Goal has no `Autopilot: off` line, read as `bin/task` reads it ([docs/autopilot.md](../docs/autopilot.md)). Else `off`, and why | `on（[autopilot] repos にある）`, `off（Goal に Autopilot: off）`, `off（repo が [autopilot] repos に無い）` |
+| `readiness` | The gate's mode: the Goal's `Readiness:` line, else `[runner] readiness`, else `off`. Then the verdict, and what it means for the card | `require・NO-GO（task check で GO が要る）`, `warn・未 check（GO がなくても始まる）`, `対象外（--research のカード）` |
+
+- `autopilot` looks only at the repo and the Goal. An `on` card that has left Backlog also waits for you, as
+  [docs/autopilot.md](../docs/autopilot.md) says.
+- With neither a `Readiness:` line nor `[runner] readiness`, this line says `off` and that nothing was set. `bin/task`
+  itself treats a missing `[runner] readiness` as `warn`: such a card starts without a GO all the same.
+- The verdict comes from `~/.local/state/task-hub/readiness.json`, the last one `bin/task` read on this machine (`task
+  list` shows the same one). It is `GO`, `NO-GO`, `blocked` (the last check was blocked), `stale` (given to an earlier
+  Goal, so it counts as no GO) or `未 check`. The local board has no Readiness field: `bin/task` does not read that
+  field or the Issue's labels with the board.
+- `未 check` also covers a card this machine has not read yet: `bin/task` reads the verdicts of Ready cards and of the
+  Backlog cards of autopilot's repos, and notes the result of a `task check` run here.
+- A research card shows `対象外` once this machine knows it is one: from `readiness.json` or from a run here. Before
+  that, it shows `未 check`.
+
+These lines follow config.ini and `readiness.json` as they change, and never call GitHub.
+
 At the bottom of the board, a small pixel art and a line to cheer you on, a different one each day (it changes at
 local midnight). It shows only in the rows the cards leave free, so it never takes a card's row.
 

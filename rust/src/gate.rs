@@ -1,0 +1,354 @@
+//! Whether a card moves by itself, for the TUI's details: autopilot and the Readiness gate, read as bin/task reads them
+//! (docs/autopilot.md, docs/task-format.md). Only local files: config.ini, the Goal on the local board, and
+//! readiness.json, where bin/task keeps the last verdict it read of each card. The board's copy has no Readiness field
+//! and no labels: bin/task's ITEMS_QUERY, which writes it every minute, does not ask for them.
+
+use super::{config_values, read_json, state, text, try_board_config, Task};
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+
+const READINESS_MODES: [&str; 3] = ["off", "warn", "require"];
+// [runner] readiness left out, as the task asks. bin/task's own default is warn (READINESS_DEFAULT), so the line says
+// that nothing was set rather than only `off`
+const READINESS_UNSET: &str = "off";
+
+/// One letter, as Python's re.IGNORECASE compares it in bin/task's patterns.
+fn fold(c: char) -> char {
+    match c {
+        'İ' | 'ı' => 'i',
+        'ſ' => 's',
+        'K' => 'k',
+        c => c.to_ascii_lowercase(),
+    }
+}
+
+fn after_word<'a>(s: &'a str, word: &str) -> Option<&'a str> {
+    let mut chars = s.chars();
+    word.chars().all(|w| chars.next().map(fold) == Some(w)).then(|| chars.as_str())
+}
+
+/// The value of one line of the Goal if it is `<key>: <value>`: bin/task's AUTOPILOT_OFF and GOAL_SETTING.
+/// `^[ \t]*(?:[-*+][ \t]+)?[*_`]*key[*_`]*:[*_`]*[ \t]*[*_`]*(values)[*_`]*\.?[*_`]*[ \t]*$`
+fn line_value(line: &str, key: &str, values: &[&'static str]) -> Option<&'static str> {
+    let marks = |s: &'_ str| -> usize { s.len() - s.trim_start_matches(['*', '_', '`']).len() };
+    let blank = |s: &'_ str| -> usize { s.len() - s.trim_start_matches([' ', '\t']).len() };
+    let mut rest = &line[blank(line)..];
+    if let Some(after) = rest.strip_prefix(['-', '*', '+']) {
+        if blank(after) > 0 { // `* x` is a list item, `*x*` is emphasis
+            rest = &after[blank(after)..];
+        }
+    }
+    rest = after_word(&rest[marks(rest)..], key)?;
+    rest = rest[marks(rest)..].strip_prefix(':')?;
+    rest = &rest[marks(rest)..];
+    rest = &rest[blank(rest)..];
+    rest = &rest[marks(rest)..];
+    values.iter().copied().find(|value| {
+        after_word(rest, value).is_some_and(|end| {
+            let end = &end[marks(end)..];
+            let end = end.strip_prefix('.').unwrap_or(end);
+            let end = &end[marks(end)..];
+            blank(end) == end.len()
+        })
+    })
+}
+
+/// The Goal's first `<key>: <value>` line. Split at \n only, as `^` and `$` do in bin/task: a line that ends in \r
+/// (CRLF) is no such line there, so it is none here either.
+fn goal_setting(body: &str, key: &str, values: &[&'static str]) -> Option<&'static str> {
+    body.split('\n').find_map(|line| line_value(line, key, values))
+}
+
+/// FIPS 180-4. By hand because the only use is goal_hash, and task-rs adds no dependency for it.
+fn sha256(data: &[u8]) -> [u8; 32] {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2];
+    let mut h: [u32; 8] = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+    let mut message = data.to_vec();
+    message.push(0x80);
+    message.resize(message.len() + (64 - (message.len() + 8) % 64) % 64, 0);
+    message.extend_from_slice(&(data.len() as u64 * 8).to_be_bytes());
+    for block in message.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for (i, word) in block.chunks_exact(4).enumerate() {
+            w[i] = u32::from_be_bytes([word[0], word[1], word[2], word[3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+        }
+        let mut v = h;
+        for i in 0..64 {
+            let s1 = v[4].rotate_right(6) ^ v[4].rotate_right(11) ^ v[4].rotate_right(25);
+            let ch = (v[4] & v[5]) ^ (!v[4] & v[6]);
+            let t1 = v[7].wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
+            let s0 = v[0].rotate_right(2) ^ v[0].rotate_right(13) ^ v[0].rotate_right(22);
+            let maj = (v[0] & v[1]) ^ (v[0] & v[2]) ^ (v[1] & v[2]);
+            let t2 = s0.wrapping_add(maj);
+            v = [t1.wrapping_add(t2), v[0], v[1], v[2], v[3].wrapping_add(t1), v[4], v[5], v[6]];
+        }
+        for (a, b) in h.iter_mut().zip(v) {
+            *a = a.wrapping_add(b);
+        }
+    }
+    let mut out = [0u8; 32];
+    for (bytes, word) in out.chunks_exact_mut(4).zip(h) {
+        bytes.copy_from_slice(&word.to_be_bytes());
+    }
+    out
+}
+
+/// bin/task's goal_hash: which Goal a verdict was given for. Python's strip() also takes \x1c to \x1f as blank.
+fn goal_hash(body: &str) -> String {
+    let body = body.replace("\r\n", "\n");
+    let body = body.trim_matches(|c: char| c.is_whitespace() || ('\x1c'..='\x1f').contains(&c));
+    sha256(body.as_bytes())[..8].iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// What the Details pane says of each card: the config and the verdicts, read again with the board.
+pub struct Gate {
+    repos: HashSet<String>,
+    runner: String,
+    cards: Value,
+}
+
+impl Gate {
+    pub fn load() -> Gate {
+        let saved = read_json(&state("readiness.json"));
+        let same_board = try_board_config().is_ok_and(|(owner, number, issues)| saved.get("key") == Some(&json!([owner, number, issues])));
+        Gate::new(&config_values(), if same_board { saved["cards"].clone() } else { Value::Null })
+    }
+
+    fn new(config: &HashMap<(String, String), String>, cards: Value) -> Gate {
+        let value = |section: &str, key: &str| config.get(&(section.to_string(), key.to_string())).cloned().unwrap_or_default();
+        Gate {
+            repos: value("autopilot", "repos").split(|c: char| c == ',' || c.is_whitespace())
+                .filter(|r| !r.is_empty()).map(str::to_lowercase).collect(),
+            runner: value("runner", "readiness").trim().to_lowercase(),
+            cards,
+        }
+    }
+
+    /// The `autopilot` line: on or off, and why. Only what the Goal asks of the repo and the Goal: a card that has
+    /// left Backlog also stays with the human (docs/autopilot.md).
+    pub fn autopilot(&self, t: &Task) -> String {
+        if goal_setting(&t.body, "autopilot", &["off"]).is_some() {
+            "off（Goal に Autopilot: off）".into()
+        } else if self.repos.contains(&t.repo.to_lowercase()) {
+            "on（[autopilot] repos にある）".into()
+        } else {
+            "off（repo が [autopilot] repos に無い）".into()
+        }
+    }
+
+    /// bin/task's readiness_of, in the words of the Details pane; None for a research card. "none" and "unknown" (not
+    /// read on this machine yet) are both no verdict to go by.
+    fn verdict(&self, t: &Task) -> Option<String> {
+        let entry = &self.cards[t.id.as_str()];
+        if t.research || entry["research"].as_bool().unwrap_or(false) {
+            return None;
+        }
+        let verdict = text(entry, "verdict");
+        Some(if verdict.is_empty() {
+            "未 check".into()
+        } else if text(entry, "hash") == goal_hash(&t.body) {
+            verdict
+        } else {
+            "stale".into()
+        })
+    }
+
+    /// The `readiness` line: the mode (the Goal's line, else [runner] readiness, else off) and the verdict.
+    pub fn readiness(&self, t: &Task) -> String {
+        let Some(verdict) = self.verdict(t) else { return "対象外（--research のカード）".into() };
+        let goal = goal_setting(&t.body, "readiness", &READINESS_MODES);
+        let mode = goal.unwrap_or(if self.runner.is_empty() { READINESS_UNSET } else { &self.runner });
+        let why = match mode {
+            "require" | "warn" if verdict == "GO" => "GO があるので始められる",
+            "require" => "task check で GO が要る",
+            "warn" => "GO がなくても始まる",
+            "off" if goal.is_none() && self.runner.is_empty() => "Goal にも [runner] にも指定なし",
+            "off" => "門を使わない",
+            _ => "[runner] readiness は off、warn、require のどれか",
+        };
+        format!("{mode}・{verdict}（{why}）")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ini_values;
+
+    fn card(id: &str, repo: &str, body: &str) -> Task {
+        let s = String::new;
+        Task { id: id.into(), url: s(), body: body.into(), base: s(), worktree: s(), pr: s(), log: s(), started: s(),
+               num: 5, title: s(), updated: s(), status: s(), repo: repo.into(), agent: s(), stage: s(), running: false,
+               research: false, waits_for: s() }
+    }
+
+    fn gate(config: &str, cards: Value) -> Gate {
+        Gate::new(&ini_values(config), cards)
+    }
+
+    const REPOS: &str = "[autopilot]\nrepos = you/app, Other/Thing\n";
+
+    #[test]
+    fn autopilot_is_on_when_the_repo_is_listed_and_the_goal_has_no_off_line() {
+        let g = gate(REPOS, Value::Null);
+        assert_eq!(g.autopilot(&card("5", "you/app", "### Goal\nsomething")), "on（[autopilot] repos にある）");
+        // the repo, in any case, either side
+        assert_eq!(g.autopilot(&card("5", "YOU/APP", "")), "on（[autopilot] repos にある）");
+        assert_eq!(g.autopilot(&card("5", "other/thing", "")), "on（[autopilot] repos にある）");
+    }
+
+    #[test]
+    fn autopilot_is_off_by_a_line_of_the_goal() {
+        let g = gate(REPOS, Value::Null);
+        assert_eq!(g.autopilot(&card("5", "you/app", "### Goal\n- **Autopilot: off**\nmore")), "off（Goal に Autopilot: off）");
+    }
+
+    #[test]
+    fn autopilot_is_off_when_the_repo_is_not_listed() {
+        for config in [REPOS, "[autopilot]\nrepos =\n", "[board]\nproject = a/1\n", ""] {
+            let g = gate(config, Value::Null);
+            assert_eq!(g.autopilot(&card("5", "you/elsewhere", "")), "off（repo が [autopilot] repos に無い）");
+            assert_eq!(g.autopilot(&card("5", "", "")), "off（repo が [autopilot] repos に無い）");
+        }
+    }
+
+    #[test]
+    fn repos_are_read_as_bin_task_reads_them() {
+        // separated by spaces, on the next line, with a comment: configparser's multi-line value, and `[,\s]+`
+        let g = gate("[autopilot]\nrepos = a/one b/two, ; the rest\n  ; a comment\n\n  c/three,d/four\nother = x/y\n", Value::Null);
+        for repo in ["a/one", "b/two", "c/three", "D/Four"] {
+            assert!(g.autopilot(&card("5", repo, "")).starts_with("on"), "{repo}");
+        }
+        assert!(g.autopilot(&card("5", "x/y", "")).starts_with("off"));
+        // the same name in another section is not [autopilot]'s
+        assert!(gate("[share]\nrepos = a/one\n", Value::Null).autopilot(&card("5", "a/one", "")).starts_with("off"));
+    }
+
+    #[test]
+    fn the_config_is_read_by_section_with_comments_and_more_lines() {
+        let values = ini_values("\u{feff}[board]\nrepos = not/this\n[autopilot]\nRepos = a/b, C/d ; a note\n  e/f # another\n  ; only a note\n\nother = 1\n[runner]\nreadiness=Require\n");
+        let value = |section: &str, name: &str| values[&(section.to_string(), name.to_string())].as_str();
+        assert_eq!(value("autopilot", "repos"), "a/b, C/d\ne/f");
+        assert_eq!(value("autopilot", "other"), "1");
+        assert_eq!(value("board", "repos"), "not/this");
+        assert_eq!(value("runner", "readiness"), "Require");
+    }
+
+    /// What bin/task's AUTOPILOT_OFF says of each: made with `re.search` on these very strings.
+    #[test]
+    fn the_autopilot_off_line_is_seen_as_bin_task_sees_it() {
+        for body in ["Autopilot: off", "autopilot: OFF", "  \tAutopilot: off \t", "- Autopilot: off", "* Autopilot: off",
+                     "+ Autopilot: off", "-   **Autopilot: off**", "- **Autopilot: off**", "**Autopilot: off**",
+                     "**Autopilot**: off", "*Autopilot*: *off*", "_Autopilot: off_", "`Autopilot: off`", "Autopilot: off.",
+                     "**Autopilot: off.**", "**Autopilot: off**.", "Autopilot:off", "Autopilot:   off",
+                     "* *Autopilot: off*", "text\nAutopilot: off\nmore", "autop\u{131}lot: off", "AUTOP\u{130}LOT: OFF",
+                     "  AUTOPILOT:OFF\t", "**Autopilot**: **off**.", "\tAUTOPILOT:\t_off_ ", "- `Autopilot: off`."] {
+            assert!(goal_setting(body, "autopilot", &["off"]).is_some(), "{body:?} should be the line");
+        }
+        for body in ["Autopilot: on", "Autopilot off", "Autopilot : off", "Autopilot: off now", "Autopilot: off..",
+                     "Autopilot: off\r\nmore", "x\rAutopilot: off", "-Autopilot: off", "** Autopilot: off",
+                     "1. Autopilot: off", "> Autopilot: off", "Autopilot:\u{3000}off", "see Autopilot: off",
+                     "Autopilot: off is the line", "Autopilot: off please", "x\r\nAutopilot: off\r\ny",
+                     "オートパイロット: off", ""] {
+            assert!(goal_setting(body, "autopilot", &["off"]).is_none(), "{body:?} should not be the line");
+        }
+    }
+
+    /// What bin/task's GOAL_SETTING says of each: made with `re.search` on these very strings.
+    #[test]
+    fn the_readiness_line_is_seen_as_bin_task_sees_it() {
+        for (body, value) in [("Readiness: require", Some("require")), ("- **Readiness: REQUIRE**.", Some("require")),
+                              ("readiness: warn", Some("warn")), ("Readiness: off", Some("off")),
+                              ("Readiness: maybe", None), ("Readiness: maybe\nReadiness: warn", Some("warn")),
+                              ("Readiness: warn\nReadiness: require", Some("warn")), ("Readiness:require", Some("require")),
+                              ("Readiness: required", None), ("Readiness: require\r\n", None), ("", None)] {
+            assert_eq!(goal_setting(body, "readiness", &READINESS_MODES), value, "{body:?}");
+        }
+    }
+
+    /// What bin/task's goal_hash says of each: made with Python's hashlib on these very strings.
+    #[test]
+    fn goal_hash_is_bin_tasks() {
+        let long = "x".repeat(119); // the padding runs over into a second block
+        for (body, hash) in [("", "e3b0c44298fc1c14"), ("abc", "ba7816bf8f01cfea"), ("### Goal\nsomething", "9fea2957df599de3"),
+                             ("### Goal\r\nsomething\r\n  ", "9fea2957df599de3"),
+                             ("\u{3000}\n### Goal\nsomething\u{1f}\n", "9fea2957df599de3"),
+                             ("日本語の Goal", "8dcb8a580feb581e"), (long.as_str(), "000b48d4edf0fa7b")] {
+            assert_eq!(goal_hash(body), hash, "{body:?}");
+        }
+    }
+
+    const GOAL: &str = "### Goal\nsomething\nReadiness: require";
+
+    fn verdict(verdict: &str, body: &str) -> Value {
+        json!({"5": {"read": "", "research": false, "verdict": verdict, "hash": goal_hash(body)}})
+    }
+
+    #[test]
+    fn readiness_shows_the_goals_line_and_the_verdict() {
+        let g = gate("", verdict("NO-GO", GOAL));
+        assert_eq!(g.readiness(&card("5", "you/app", GOAL)), "require・NO-GO（task check で GO が要る）");
+        let g = gate("", verdict("GO", GOAL));
+        assert_eq!(g.readiness(&card("5", "you/app", GOAL)), "require・GO（GO があるので始められる）");
+    }
+
+    #[test]
+    fn the_goals_line_goes_over_the_runners_and_the_runners_over_off() {
+        let (plain, warn) = ("### Goal\nsomething", "[runner]\nreadiness = warn\n");
+        assert_eq!(gate(warn, Value::Null).readiness(&card("5", "", GOAL)), "require・未 check（task check で GO が要る）");
+        assert_eq!(gate("[runner]\nreadiness = REQUIRE\n", Value::Null).readiness(&card("5", "", plain)),
+                   "require・未 check（task check で GO が要る）");
+        assert_eq!(gate(warn, Value::Null).readiness(&card("5", "", plain)), "warn・未 check（GO がなくても始まる）");
+        assert_eq!(gate(warn, Value::Null).readiness(&card("5", "", "Readiness: off")), "off・未 check（門を使わない）");
+        assert_eq!(gate("", Value::Null).readiness(&card("5", "", plain)), "off・未 check（Goal にも [runner] にも指定なし）");
+        assert_eq!(gate("[runner]\nreadiness =\n", Value::Null).readiness(&card("5", "", plain)),
+                   "off・未 check（Goal にも [runner] にも指定なし）");
+        assert_eq!(gate(warn, verdict("NO-GO", plain)).readiness(&card("5", "", plain)), "warn・NO-GO（GO がなくても始まる）");
+        assert_eq!(gate("[runner]\nreadiness = off\n", verdict("NO-GO", plain)).readiness(&card("5", "", plain)),
+                   "off・NO-GO（門を使わない）");
+        assert_eq!(gate("[runner]\nreadiness = off\n", Value::Null).readiness(&card("5", "", plain)), "off・未 check（門を使わない）");
+        assert_eq!(gate("[runner]\nreadiness = maybe\n", Value::Null).readiness(&card("5", "", plain)),
+                   "maybe・未 check（[runner] readiness は off、warn、require のどれか）");
+    }
+
+    #[test]
+    fn a_verdict_counts_only_for_the_goal_it_was_given_to() {
+        // a GO for an earlier Goal is no GO: bin/task's gate holds this card
+        let g = gate("", verdict("GO", "### Goal\nthe Goal before an edit"));
+        assert_eq!(g.readiness(&card("5", "", GOAL)), "require・stale（task check で GO が要る）");
+        // line ends and outer blanks are not an edit
+        let g = gate("", verdict("GO", GOAL));
+        assert_eq!(g.readiness(&card("5", "", &format!("\n{}\n", GOAL))), "require・GO（GO があるので始められる）");
+        // a check that was blocked, and a card read but never checked
+        let g = gate("", verdict("blocked", GOAL));
+        assert_eq!(g.readiness(&card("5", "", GOAL)), "require・blocked（task check で GO が要る）");
+        let g = gate("", json!({"5": {"read": "x", "research": false, "verdict": "", "hash": ""}}));
+        assert_eq!(g.readiness(&card("5", "", GOAL)), "require・未 check（task check で GO が要る）");
+        // another card's verdict is not this one's
+        let g = gate("", verdict("GO", GOAL));
+        assert_eq!(g.readiness(&card("6", "", GOAL)), "require・未 check（task check で GO が要る）");
+    }
+
+    #[test]
+    fn a_research_card_is_outside_the_gate() {
+        let g = gate("[runner]\nreadiness = require\n", json!({"5": {"research": true, "verdict": "NO-GO", "hash": ""}}));
+        assert_eq!(g.readiness(&card("5", "", GOAL)), "対象外（--research のカード）");
+        // known from its run on this machine, with nothing read yet
+        let mut ran = card("6", "", GOAL);
+        ran.research = true;
+        assert_eq!(g.readiness(&ran), "対象外（--research のカード）");
+    }
+}
