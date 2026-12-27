@@ -1769,7 +1769,8 @@ mod tests {
         let s = String::new;
         Task { id: "5".into(), url: "https://github.com/someone/tasks/issues/5".into(), body: body.into(), base: s(),
                worktree: s(), pr: s(), log: s(), started: s(), num: 5, title: "Alpha".into(), updated: s(), status: s(),
-               repo: s(), agent: s(), stage: s(), running: false, research: false, waits_for: s() }
+               repo: s(), agent: s(), stage: s(), running: false, research: false, waits_for: s(),
+               readiness: s(), review: s() }
     }
 
     /// The Markdown's lines as text, each wrapped at `width`.

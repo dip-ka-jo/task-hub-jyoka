@@ -12,6 +12,7 @@ use std::io::{self, Write};
 use std::{env, fs, thread};
 
 mod art;
+mod decide;
 mod gate;
 mod tui;
 
@@ -33,7 +34,10 @@ const ITEMS_QUERY: &str = r#"query($id: ID!, $q: String!, $after: String) { node
     status: fieldValueByName(name: "@Status") { ... on ProjectV2ItemFieldSingleSelectValue { name } }
     repo: fieldValueByName(name: "@Target repo") { ... on ProjectV2ItemFieldTextValue { text } }
     agent: fieldValueByName(name: "@Agent") { ... on ProjectV2ItemFieldTextValue { text } }
-    base: fieldValueByName(name: "@Base branch") { ... on ProjectV2ItemFieldTextValue { text } } } } } } }"#;
+    base: fieldValueByName(name: "@Base branch") { ... on ProjectV2ItemFieldTextValue { text } }@review } } } } }"#;
+// the optional Review field, in ITEMS_QUERY only when the Project has it
+const ITEMS_REVIEW: &str = r#"
+    review: fieldValueByName(name: "@Review") { ... on ProjectV2ItemFieldSingleSelectValue { name } }"#;
 
 // ---------- paths and output ----------
 
@@ -236,12 +240,17 @@ fn graphql(query: &str, vars: &[(&str, &str, bool)]) -> Result<Value, String> {
 }
 
 /// The Project's id and the field names as spelled on the board: from board-meta.json (bin/task's), else GitHub.
+/// "Review" is among the names only when the Project has that field.
 fn project(owner: &str, number: &str, issues: &str) -> Result<(String, HashMap<String, String>), String> {
     let saved = read_json(&state("board-meta.json"));
     let fresh = saved.get("at").and_then(Value::as_f64).map_or(false, |at| (0.0..META_MAX_AGE).contains(&(now() - at)));
     if fresh && saved.get("key") == Some(&serde_json::json!([owner, number, issues])) {
         if let (Some(id), Some(names)) = (saved["board"]["id"].as_str(), saved["board"]["names"].as_object()) {
-            let names = names.iter().map(|(k, v)| (k.clone(), v.as_str().unwrap_or(k).to_string())).collect();
+            let mut names: HashMap<String, String> = names.iter()
+                .map(|(k, v)| (k.clone(), v.as_str().unwrap_or(k).to_string())).collect();
+            if let Some(review) = saved["board"]["review"]["name"].as_str() {
+                names.insert("Review".into(), review.into());
+            }
             return Ok((id.to_string(), names));
         }
     }
@@ -251,7 +260,8 @@ fn project(owner: &str, number: &str, issues: &str) -> Result<(String, HashMap<S
     let fields: HashMap<String, String> = p["fields"]["nodes"].as_array().into_iter().flatten()
         .filter_map(|f| f["name"].as_str()).map(|n| (n.to_lowercase(), n.to_string())).collect();
     let names = ["Status", "Target repo", "Agent", "Base branch"].iter()
-        .map(|n| (n.to_string(), fields.get(&n.to_lowercase()).cloned().unwrap_or(n.to_string()))).collect();
+        .map(|n| (n.to_string(), fields.get(&n.to_lowercase()).cloned().unwrap_or(n.to_string())))
+        .chain(fields.get("review").map(|review| ("Review".to_string(), review.clone()))).collect();
     Ok((id.to_string(), names))
 }
 
@@ -260,7 +270,7 @@ fn project(owner: &str, number: &str, issues: &str) -> Result<(String, HashMap<S
 fn fetch() -> Result<(usize, bool), String> {
     let (owner, number, issues) = try_board_config()?;
     let (id, names) = project(&owner, &number, &issues)?;
-    let mut query = ITEMS_QUERY.to_string();
+    let mut query = ITEMS_QUERY.replace("@review", if names.contains_key("Review") { ITEMS_REVIEW } else { "" });
     for (n, spelled) in &names {
         query = query.replace(&format!("\"@{n}\""), &serde_json::to_string(spelled).unwrap());
     }
@@ -378,6 +388,8 @@ struct Task {
     running: bool,
     research: bool, // what its run on this machine recorded: the Issue's labels are not on the local board
     waits_for: String,
+    readiness: String, // `list` only (Gate::list): the TUI has its own line
+    review: String,
 }
 
 fn text(v: &Value, key: &str) -> String {
@@ -400,6 +412,7 @@ fn mentioned_blockers(body: &str) -> Vec<String> {
             inside = ["blocked by", "ready conditions"].iter().any(|h| heading.starts_with(h)
                 && !heading[h.len()..].starts_with(is_word));
         } else if inside {
+            let before = found.len(); // as bin/task: a number twice on one line counts twice, on two lines once
             let chars: Vec<char> = line.chars().collect();
             for i in 0..chars.len() {
                 if chars[i] != '#' || (i > 0 && (is_word(chars[i - 1]) || chars[i - 1] == '/')) {
@@ -407,7 +420,7 @@ fn mentioned_blockers(body: &str) -> Vec<String> {
                 }
                 let digits: String = chars[i + 1..].iter().take_while(|c| c.is_ascii_digit()).collect();
                 let next = chars.get(i + 1 + digits.len());
-                if !digits.is_empty() && !next.map_or(false, |&c| is_word(c)) && !found.contains(&digits) {
+                if !digits.is_empty() && !next.map_or(false, |&c| is_word(c)) && !found[..before].contains(&digits) {
                     found.push(digits);
                 }
             }
@@ -502,6 +515,8 @@ fn tasks(items: &[Value], issues: &str) -> Vec<Task> {
             num: number,
             id,
             waits_for: String::new(),
+            readiness: String::new(),
+            review: value("review"),
         });
         extra.push((blockers, mentioned_blockers(content["body"].as_str().unwrap_or(""))));
     }
@@ -530,7 +545,14 @@ fn shown_status(t: &Task) -> String {
     if t.running && !t.stage.is_empty() { format!("{} › {}", t.status, t.stage) } else { t.status.clone() }
 }
 
-fn list_lines(board: &[Task]) -> Vec<String> {
+/// Whether the Project has the Review field, as bin/task last read it (at any age: `list` never calls GitHub).
+fn has_review(board: &(String, String, String)) -> bool {
+    let saved = read_json(&state("board-meta.json"));
+    saved.get("key") == Some(&serde_json::json!([board.0, board.1, board.2])) && saved["board"]["review"].is_object()
+}
+
+/// `list`'s lines below decide_lines; the row of board[i] is line i + 2 here.
+fn list_lines(board: &[Task], readiness: bool, review: bool) -> Vec<String> {
     let counts: Vec<(&str, usize)> = STATUSES.iter().filter(|s| **s != "Done")
         .map(|s| (*s, board.iter().filter(|t| t.status == *s).count())).collect();
     let mut lines = vec![format!("counts: {}",
@@ -538,10 +560,14 @@ fn list_lines(board: &[Task]) -> Vec<String> {
     if board.is_empty() {
         lines.push("tasks: 0 open tasks".into());
     } else {
-        lines.push(format!("tasks[{}]{{id,title,status,repo,agent,waits_for}}:", board.len()));
+        lines.push(format!("tasks[{}]{{id,title,status,repo,agent,waits_for{}{}}}:", board.len(),
+            if readiness { ",readiness" } else { "" }, if review { ",review" } else { "" }));
         for t in board {
-            let row = [&t.id, &t.title, &shown_status(t), &t.repo, &t.agent, &t.waits_for];
-            lines.push(format!("  {}", row.iter().map(|v| q(v)).collect::<Vec<_>>().join(",")));
+            let status = shown_status(t);
+            let mut row = vec![&t.id, &t.title, &status, &t.repo, &t.agent, &t.waits_for];
+            row.extend(readiness.then_some(&t.readiness));
+            row.extend(review.then_some(&t.review));
+            lines.push(format!("  {}", row.into_iter().map(|v| q(v)).collect::<Vec<_>>().join(",")));
         }
     }
     let needs: usize = counts.iter().filter(|(s, _)| NEEDS_USER.contains(s)).map(|(_, n)| n).sum();
@@ -549,9 +575,16 @@ fn list_lines(board: &[Task]) -> Vec<String> {
     lines
 }
 
-fn read_board() -> Result<Vec<Task>, String> {
-    let (_, _, issues) = board_config();
-    Ok(tasks(&local_items()?, &issues))
+/// The cards, the lines above their list (bin/task's decide_lines), and the list.
+fn read_board() -> Result<(Vec<Task>, Vec<String>, Vec<String>), String> {
+    let config = board_config();
+    let mut board = tasks(&local_items()?, &config.2);
+    let readiness = gate::Gate::load().list(&mut board)?;
+    let newest = decide::newest_status_events();
+    decide::review_findings(&mut board, &newest);
+    let head = decide::decide_lines(&board, &newest, now());
+    let lines = list_lines(&board, readiness, has_review(&config));
+    Ok((board, head, lines))
 }
 
 fn local_now() -> String {
@@ -569,7 +602,7 @@ fn cmd_list(flags: &HashMap<String, String>) {
     }
     if !flags.contains_key("watch") {
         match read_board() {
-            Ok(board) => out(&list_lines(&board)),
+            Ok((_, head, lines)) => out(&[head, lines].concat()),
             Err(e) => fail(&e, "", 1),
         }
         return;
@@ -578,15 +611,14 @@ fn cmd_list(flags: &HashMap<String, String>) {
     let mut last: Option<HashMap<String, String>> = None;
     loop {
         let lines = match read_board() {
-            Ok(board) => {
-                let mut lines = list_lines(&board);
+            Ok((board, head, mut lines)) => {
                 for (i, t) in board.iter().enumerate() {
                     if terminal && last.as_ref().map_or(false, |l| l.get(&t.id) != Some(&shown_status(t))) {
                         lines[i + 2] = format!("\x1b[1;33m{}\x1b[0m", lines[i + 2]);
                     }
                 }
                 last = Some(board.iter().map(|t| (t.id.clone(), shown_status(t))).collect());
-                lines
+                [head, lines].concat()
             }
             Err(e) => vec![format!("error: {e}")],
         };
