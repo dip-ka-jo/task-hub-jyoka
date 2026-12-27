@@ -126,7 +126,9 @@ WATCH_SECONDS = 60
 # "autopilot": a card [autopilot] moved to Ready or queued for merge in the human's place;
 # "over budget": a run used more than its budget (over_budget)
 NOTIFY_EVENTS = "In review, Blocked, replan, Done, slow, update, conflict, autopilot, over budget, agent fallback"
-ALWAYS_NOTIFY = {"reverted"}  # the merge queue undid a merge that turned the base red: told whatever [notify] events says
+# told whatever [notify] events says: the merge queue undid a merge that turned the base red, or could not learn
+# whether a merge did, since GitHub had no runner for the base's CI
+ALWAYS_NOTIFY = {"reverted", "base-unchecked"}
 # a line of the Goal that keeps [autopilot] off this one card, both its start and its merge (a note, a PRD, a step
 # only a human can do). Also as a list item, in emphasis or code, with a period: a miss would start the card.
 # Patterns like this one are kept as strings for re.search and the like, which compile one the first time it is used
@@ -180,6 +182,7 @@ SANDBOX_GROUP = "task-agents"  # what workenv_setting's setup_agent_user.sh give
 RULES_FILE = ".claude/settings.local.json"  # the Goal's Rules, as Claude Code permissions (docs/task-format.md)
 RULE_LEVELS = {"can": "allow", "ask": "ask", "never": "deny"}
 CI_MINUTES = 60  # [merge] ci_minutes by default: how long the merge queue waits for a PR's checks before it blocks the card
+NO_RUNNER_RERUNS = 3  # how often a GitHub Actions run no runner took is run again before the human is told
 MERGE_RERUNS = 1  # [merge] rerun by default: how often the merge queue runs a commit's failed checks again (0 or 1)
 
 WORKER_PROMPT = BIN.parent.parent / "worker" / "PROMPT.md"
@@ -195,6 +198,7 @@ DATA = Path.home() / ".local" / "share" / "task-hub"
 SANDBOX_USED = DATA / "sandbox-used"
 STATE = Path.home() / ".local" / "state" / "task-hub"
 LOGS = STATE / "logs"
+REPORTS = DATA / "reports"  # reports kept whole here: GitHub did not take all of it, or it never got there (keep_report)
 RUNS = STATE / "runs"  # what this machine knows about each run: never on GitHub
 METRICS = STATE / "metrics.jsonl"  # one line per finished run on this machine, for `task stats`
 REVIEW_TRIALS = STATE / "review-trials.jsonl"  # one line per `task review --no-write`, never in METRICS either
@@ -226,7 +230,8 @@ EXTENSION_SEEN = STATE / "kiro-extension-seen"  # Kiro has had the board extensi
 RUN_KEYS = ["repo", "title", "agent", "base", "branch", "started", "pid", "workspace", "tab", "worktree", "log", "pr",
             "research", "stage", "link", "link_project", "agent_pid", "agent_started", "head", "snap", "review_attempt",
             "interrupted", "resumes", "resumed", "resume_stage", "resumed_at", "session", "session_role", "budget",
-            "paid_api", "over_budget", "limit_until", "limit_agent", "limit_waits", "resume_why", "comments_since"]
+            "paid_api", "over_budget", "limit_until", "limit_agent", "limit_waits", "resume_why", "comments_since",
+            "undelivered", "drafts"]
 # stage: where the run is (docs/design.md); never on GitHub or in EVENTS.
 # link: the team's Issue (`task share`) as launch read it, so finish adds its Closes without asking GitHub again.
 # agent_pid, agent_started: the agent running now (its own process group, agent_process), so what is left of it can be
@@ -246,9 +251,12 @@ RUN_KEYS = ["repo", "title", "agent", "base", "branch", "started", "pid", "works
 # waited for a limit (MAX_LIMIT_WAITS). resume_why: why limit_relaunch started it again, for the next `_run` to tell
 # its agent (read and emptied with resume_stage; empty: interrupted says why). comments_since: where launch began
 # reading the people's comments for this run's prompt, so a start whose `_run` never began (never_ran) passes them on
+# undelivered: files in REPORTS (names, space-separated) with an earlier run's report that never reached the Issue, set
+# aside when this run started; drafts: those with a report of this run, set aside before its agent goes on and writes
+# it again. The run's comments name them (undelivered_line)
 RUN_FRESH = ("agent_pid", "agent_started", "head", "snap", "review_attempt", "interrupted", "resumes", "resumed",
              "resume_stage", "resumed_at", "session", "session_role", "over_budget", "limit_until", "limit_agent",
-             "limit_waits", "resume_why")
+             "limit_waits", "resume_why", "undelivered", "drafts")
 MAX_RESUMES = 1  # a run that stops unexpectedly is resumed this often, then Blocked (decision 7); no setting
 RESUME_STAGES = ("preparing", "setup", "agent", "review", "retry", "finishing")  # the stages a run can go on from
 LIMITS = STATE / "limits"  # <agent>.json: until when that agent's usage limit holds back its runs (note_limit)
@@ -392,6 +400,90 @@ def section(body, name):
     """Text under '## name' up to the next '## ' heading, or ''."""
     m = re.search(rf"(?m)^## {re.escape(name)}[ \t]*\n(.*?)(?=^## |\Z)", body, re.S)
     return m.group(1).strip() if m else ""
+
+
+REPORT_SECTIONS = ("Blocked", "Report", "Please review")  # what an agent's report has (worker/PROMPT.md)
+OWN_SECTIONS = ("Automated review", "Suggested instructions")  # what task-hub adds to its report comment
+# a line that opens a fenced code block: after at most 3 spaces, or right after the mark of a list item
+LIST_MARK = r"[ \t]*(?:[-*+]|\d+[.)])[ \t]"
+FENCE_OPEN = r"( {0,3}|[ \t]*(?:(?:[-*+]|\d+[.)])[ \t]+)+)(`{3,}(?=[^`]*$)|~{3,})"
+
+
+def fences(lines):
+    """[(first, last)] for the fenced code blocks of lines, by index; last is None for one that never closes, whose
+    lines are not taken for code: a forgotten ``` must not hide the sections after it. Unlike without_fences, which
+    reads a Goal's settings (rust/src/gate.rs reads them the same way), it knows the fences of list items: one opened
+    on the list mark, whose end would else open another one, and one the end of the item ends."""
+    found, i, item = [], 0, False  # item: line i is in a list item
+    indent = lambda line: len(line) - len(line.lstrip())
+    while i < len(lines):
+        m = re.match(FENCE_OPEN, lines[i])
+        last = None
+        if re.match(LIST_MARK, lines[i]):
+            item = True
+        elif re.match(r"\S", lines[i]):
+            item = False
+        if m:
+            inside = len(m[1]) if m[1].strip() else int(item)  # the least indent the list item goes on with; 0: no item
+            for j in range(i + 1, len(lines)):
+                if inside and lines[j].strip() and indent(lines[j]) < inside:  # the item ends, and its fence with it
+                    last = j - 1
+                    break
+                mark = lines[j].strip()
+                if len(mark) >= len(m[2]) and not mark.strip(m[2][0]) and indent(lines[j]) < len(m[1]) + 4:
+                    last = j
+                    break
+            found.append((i, last))
+        i = i + 1 if last is None else last + 1
+    return found
+
+
+def report_headings(lines, names):
+    """(index, name) for each `## ` line of lines outside code: name is "" for one that starts no section, as it is
+    not in names or the section is there already."""
+    code = {n for first, last in fences(lines) if last is not None for n in range(first, last + 1)}
+    seen, found = set(), []
+    for n, line in enumerate(lines):
+        if n not in code and line.startswith("## "):
+            name = line[3:].strip()
+            starts = name in names and name not in seen
+            seen.add(name)
+            found.append((n, name if starts else ""))
+    return found
+
+
+def report_parts(text, names=REPORT_SECTIONS + OWN_SECTIONS):
+    """{name: text} for the sections of a report, an agent's or task-hub's comment; "" is what comes before the first.
+    A `## ` heading that is none of names, or a second one of the same name, is text of the section it is in."""
+    lines = text.split("\n")
+    starts = [(-1, "")] + [(n, name) for n, name in report_headings(lines, names) if name]
+    ends = [n for n, _ in starts[1:]] + [len(lines)]
+    return {name: "\n".join(lines[n + 1:end]).strip() for (n, name), end in zip(starts, ends)}
+
+
+def without_strays(text):
+    """An agent's report with the `## ` headings that start none of its sections one level lower, so every reader of
+    the comment (task-hub, the Kiro extension, task-gpui) finds the same sections in it again. Two levels when a `### `
+    of that name is there: a reader that knows the name would show only one of them. One with the name of a section
+    task-hub writes says whose it is. A report that keeps to the headings comes back as it is."""
+    lines = text.split("\n")
+    names = {line[4:].strip() for line in lines if line.startswith("### ")}
+    for n, starts in report_headings(lines, REPORT_SECTIONS):
+        if not starts:
+            name = lines[n][3:].strip()
+            name += " (written by the agent)" * (name in OWN_SECTIONS)
+            lines[n] = f"{'####' if name in names else '###'} {name}"
+            names.add(name)
+    return "\n".join(lines)
+
+
+def closed_fence(text):
+    """text, with the code block it leaves open closed: it would take in the sections after it."""
+    lines = text.split("\n")
+    # one in a list item ends by itself, at the next line that is not indented: here "x"
+    opened = next((mark for n, last in fences(lines) if last is None for mark in [re.match(FENCE_OPEN, lines[n])[2]]
+                   if (n, len(lines) + 1) in fences([*lines, "x", mark])), "")
+    return f"{text}\n{opened}" if opened else text
 
 
 class StatusLifecycle:
@@ -650,10 +742,12 @@ class AgentReport:
         self.markdown = markdown or ""
         self.blocked_text = ""  # the agent's whole `## Blocked`, for the Issue and the PR; `blocked` is its first line
         if blocked is None and report is None and review is None:
-            self.blocked_text = section(self.markdown, "Blocked")
+            parts = report_parts(without_strays(self.markdown), REPORT_SECTIONS)
+            self.blocked_text, self.report, self.review = (closed_fence(parts.get(n, "")) for n in REPORT_SECTIONS)
             self._blocked = (self.blocked_text.splitlines() or [""])[0]
-            self.report = section(self.markdown, "Report")
-            self.review = section(self.markdown, "Please review")
+            if parts[""]:  # what the agent wrote before the first section is kept too
+                before = closed_fence(parts[""])
+                self.report = f"{self.report}\n\n### Before the report's sections\n\n{before}" if self.report else before
             self.auto_review = auto_review or ""  # only task-hub's reviewer writes this, never the agent's report
         else:
             self._blocked = blocked or ""
@@ -674,7 +768,7 @@ class AgentReport:
         return self.blocked_text if self.blocked_text.startswith(self._blocked) else self._blocked
 
     def issue_comment(self, pr="", resumed=""):
-        """resumed: resumed_line's, for a run that was resumed."""
+        """resumed: run_lines', for a run that was resumed or that set a report aside."""
         parts = [REPORT_MARK]
         parts += [f"## Blocked\n\n{self.blocked_shown()}"] * bool(self.blocked)
         parts += [f"## Report\n\n{self.report}"] * bool(self.report)
@@ -691,6 +785,70 @@ class AgentReport:
                            [f"Closes {board()['issues']}#{t['id']}"] +
                            ([f"Closes {t['link']}"] if t.get("link") else []) +
                            [f"<sub>task-hub | agent: {t['agent']}</sub>"])
+
+
+def keep_report(t, text):
+    """Write a report's whole text on this machine and return the file. Named by its content: the same report is the
+    same file (a resumed finish), and another one never replaces it."""
+    import hashlib
+    path = REPORTS / f"{t['id']}-{hashlib.sha256(text.encode()).hexdigest()[:10]}.md"
+    write_atomic(path, text)
+    return path
+
+
+def set_aside_report(t, field, say=None):
+    """Before a report that is not on the Issue goes from the worktree (or from where hide_report put it): keep the
+    whole of it in REPORTS, say where in the run's log, and note the file in t[field] (undelivered, drafts), for the caller to
+    save: launch must not save a new Base branch before the old worktree is gone."""
+    if say is None:  # outside a run: its log only
+        def say(line):
+            LOGS.mkdir(parents=True, exist_ok=True)
+            with (LOGS / f"{t['id']}.log").open("a") as f:
+                f.write(line + "\n")
+    report, held = Path(t.get("worktree") or "/nonexistent") / REPORT_FILE, held_report_file(t)
+    for text in (agent_file(report) or "", held.read_text() if held.exists() else ""):
+        if text.strip():
+            kept = keep_report(t, text)
+            t[field] = " ".join(dict.fromkeys([*(t.get(field) or "").split(), kept.name]))
+            say(f"== a report that is not on the Issue is kept in {home(kept)}")
+    shared_unlink(report)
+    held.unlink(missing_ok=True)
+
+
+def undelivered_line(t, report):
+    """A comment's line on the reports set aside (set_aside_report), "" for none. report: the one the comment has; it
+    replaces the run's drafts."""
+    names = [*(t.get("undelivered") or "").split(), *([] if report.strip() else (t.get("drafts") or "").split())]
+    files = ", ".join(home(REPORTS / name) for name in dict.fromkeys(names))
+    return f"An earlier report is not on this Issue. The whole of it is in {files} on the machine that ran the task." \
+        if files else ""
+
+
+def fit_report(t, parsed, render):
+    """(render(parsed), None), or, when that is longer than a GitHub text may be, (it with its longest sections cut and
+    a line there saying where the whole report is, that file). The other sections stay whole: Please review comes after
+    a long Report."""
+    text = render(parsed)
+    if len(text) <= GITHUB_MAX:
+        return text, None
+    path = keep_report(t, parsed.issue_comment())
+    note = f"\n\n... (cut here: too long for GitHub. The whole report is in {home(path)} on the machine that ran the task)"
+    fields = ("blocked_text", "report", "review", "auto_review")
+    sizes = sorted(len(getattr(parsed, f)) for f in fields)
+    left = COMMENT_MAX - (len(text) - sum(sizes))
+    for n, size in enumerate(sizes):
+        most = left // (len(sizes) - n)  # each longer section's share
+        if size > most:
+            break
+        left -= size
+    cut = AgentReport(blocked=parsed.blocked[:1000])
+    for f in fields:
+        whole = getattr(parsed, f)
+        if len(whole) > most:
+            head = whole[:max(0, most - len(note) - 100)]  # 100: the end of a fence
+            whole = closed_fence(head.rpartition("\n")[0] or head) + note
+        setattr(cut, f, whole)
+    return render(cut), path
 
 
 DIGEST_KEYS = ["verdict", "findings", "reason", "choices", "report", "check", "review", "decision", "question", "answer", "goal_change", "pr"]
@@ -737,23 +895,24 @@ def digest(report="", replan=""):
     if report:
         m = re.search(r"\n\nPR: (\S+)\s*\Z", report)  # only the last line task-hub appends, not the agent's text
         pr, report = (m.group(1), report[:m.start()]) if m else ("", report)
-        auto = section(report, "Automated review")
+        parts = report_parts(report)
+        auto = parts.get("Automated review", "")
         read = parse_review_line(auto)  # a report written before the line: its Verdict line only
         d["verdict"] = clip(read.get("verdict") or (re.findall(r"(?m)^Verdict: (.+)$", auto) or [""])[0], 40)
         if read.get("blocking") or read.get("minor"):  # a clean pass needs no line of its own
             d["findings"] = f"{read['blocking']} blocking, {read['minor']} minor ({read['mode']}, attempt {read['attempt']})"
-        blocked = section(report, "Blocked")
+        blocked = parts.get("Blocked", "")
         d["reason"] = clip((blocked.splitlines() or [""])[0], DIGEST_TEXT)  # the first line, as the Issue used to show
         d["choices"] = choice_lines(blocked)
-        lines = [l for l in section(report, "Please review").splitlines() if l.strip()]
+        lines = [l for l in parts.get("Please review", "").splitlines() if l.strip()]
         items = [l.strip() for l in lines if re.match(r"([-*+]|\d+[.)])\s", l)] or [l.strip() for l in lines]
         d["review"] = [clip(re.sub(r"^([-*+]|\d+[.)])\s+", "", l), DIGEST_ITEM) for l in items[:DIGEST_REVIEW_ITEMS]]
         if len(items) > DIGEST_REVIEW_ITEMS:
             d["review"].append(f"(+{len(items) - DIGEST_REVIEW_ITEMS} more)")
         d["pr"] = pr
         if not pr and not d["reason"]:  # In review without a PR is a research task: its report is the result
-            d["report"] = clip(summary(section(report, "Report")), DIGEST_TEXT)
-        d["check"] = clip(first_step(section(report, "Report")), DIGEST_TEXT)
+            d["report"] = clip(summary(parts.get("Report", "")), DIGEST_TEXT)
+        d["check"] = clip(first_step(parts.get("Report", "")), DIGEST_TEXT)
     if replan:
         d["decision"] = clip((re.findall(r"(?m)^Decision: (.+)$", replan) or [""])[0], 40)
         d["question"] = clip(subsection(replan, "Question for you"), DIGEST_TEXT)
@@ -1624,7 +1783,7 @@ def notify(e):
         return
     title, body = notification(e)
     if herdr_available():
-        sound = "request" if e["event"] in (BLOCKED, "replan", "slow", "conflict", "reverted") else "done"
+        sound = "request" if e["event"] in (BLOCKED, "replan", "slow", "conflict", *ALWAYS_NOTIFY) else "done"
         cmd = ["herdr", "notification", "show", title, "--body", body, "--sound", sound]
     elif shutil.which("osascript"):  # arguments, not a script built from the text: no quoting to get wrong
         cmd = ["osascript", "-e", "on run argv", "-e", "display notification (item 2 of argv) with title (item 1 of argv)",
@@ -1632,8 +1791,8 @@ def notify(e):
     elif WINDOWS:  # a toast from Windows PowerShell (5.1, which loads WinRT types); the text goes in as variables
         cmd = ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", WINDOWS_TOAST]
     elif shutil.which("notify-send"):  # Linux without herdr
-        cmd = ["notify-send", "--app-name=task-hub", "--urgency", "critical" if e["event"] in (BLOCKED, "replan", "reverted")
-               else "normal", title, body]
+        cmd = ["notify-send", "--app-name=task-hub", "--urgency",
+               "critical" if e["event"] in (BLOCKED, "replan", *ALWAYS_NOTIFY) else "normal", title, body]
     else:
         cmd = None
     if cmd:
@@ -1673,8 +1832,8 @@ def ntfy_post(e, title, body):
     pr = e.get("pr") or (e.get("digest") or {}).get("pr")
     click = pr or (f"https://github.com/{issues}/issues/{e['id']}"
                    if e.get("id") and re.fullmatch(r"[\w.-]+/[\w.-]+", issues) else "")
-    post = ntfy_message(title, body, 5 if e["event"] == "reverted" else 4 if e["event"] in (BLOCKED, "replan") else 3,
-                        click)
+    priority = 5 if e["event"] == "reverted" else 4 if e["event"] in (BLOCKED, "replan", "base-unchecked") else 3
+    post = ntfy_message(title, body, priority, click)
     if post and e["event"] == IN_REVIEW and pr and e.get("sha") and e.get("id"):
         try:
             actions = review_actions(e["id"], pr, e["sha"])
@@ -1729,9 +1888,12 @@ def comment(t, body):
 
 
 def report_comment(t, blocked="", report="", review="", pr="", auto_review=""):
-    """The one comment format task-hub writes on an Issue; the last one is the task's current report."""
-    comment(t, AgentReport(blocked=blocked, report=report, review=review,
-                           auto_review=auto_review).issue_comment(pr, resumed_line(t)))
+    """The one comment format task-hub writes on an Issue; the last one is the task's current report. report: an
+    agent's whole report file, as it is. Returns the file that has all of it when the comment does not, else None."""
+    parsed = AgentReport(blocked=blocked, report=without_strays(report), review=review, auto_review=auto_review)
+    body, kept = fit_report(t, parsed, lambda p: p.issue_comment(pr, run_lines(t, report)))
+    comment(t, body)
+    return kept
 
 
 RESUMED_LINE = r"\n\nResumed once at [^\n]*"
@@ -1751,6 +1913,11 @@ def resumed_line(t):
     return " ".join([f"Resumed once at {', '.join(stages)}: {why}."] * bool(stages)
                     + [f"Waited for the usage limit of {t.get('limit_agent')} {'once' if waits == 1 else f'{waits} times'}."]
                     * bool(waits and not t.get("limit_until")))
+
+
+def run_lines(t, report):
+    """What a report comment says of the run after the report: resumed_line and undelivered_line."""
+    return "\n\n".join(filter(None, [resumed_line(t), undelivered_line(t, report)]))
 
 
 def issue(t):
@@ -2487,6 +2654,8 @@ def ensure_worktree(t):
             raise RuntimeError(f"Base branch was changed after the first run (was {first.get('base') or 'empty'}); "
                                f"set it back, or close the PR and delete branch task/{t['id']} to start over")
         if (wt / ".git").exists():  # nothing on GitHub yet: start over from the new base
+            t["worktree"] = str(wt)
+            set_aside_report(t, "undelivered")
             git_shared(repo_dir, "worktree", "remove", "--force", wt, check=True)
     if t.get("base"):
         if check_base(t["base"]):
@@ -2579,7 +2748,7 @@ def launch(t):
     else:
         comments_file(t).unlink(missing_ok=True)
     # the last run's: a resume reads them only from this run
-    for f in (retry_file(t), review_state_file(t), finish_file(t), held_report_file(t)):
+    for f in (retry_file(t), review_state_file(t), finish_file(t)):  # a report left there: run_task sets it aside
         f.unlink(missing_ok=True)
     if passed_over:
         tell_fallback(t, wanted, passed_over)
@@ -3110,7 +3279,7 @@ def build_prompt(t, i, comments=""):
     if i["report"]:
         lines += ["", "# Earlier run", "", "An earlier run of this task stopped. Its report:", "",
                   i["report"].replace(REPORT_MARK, "").strip()]
-        if section(i["report"], "Suggested instructions"):
+        if report_parts(i["report"]).get("Suggested instructions"):
             lines += ["", "Its Suggested instructions were there for the human to check before moving the card to "
                           "Ready again: follow them, unless the Goal or a comment since says otherwise."]
     answered = [r for r in i["replans"] if "\nDecision: answered\n" in r]
@@ -4435,7 +4604,8 @@ def review_loop(t, report, code, say, record, resume_at="", why=""):
         attempt += 1
         record["retries"], record["retried"] = attempt, True
         retry_file(t).write_text(feedback)  # before the stage: a run resumed during the retry reads it
-        shared_unlink(wt / REPORT_FILE)  # a retry that dies must not pass for the first run's report
+        set_aside_report(t, "drafts", say)  # a retry that dies must not pass for the first run's report
+        save_run(t)
         t["head"] = git_shared(wt, "rev-parse", "HEAD").stdout.strip()
         state = {"sent": state["sent"] + review.findings, "sizes": state["sizes"], "tree": staged_tree(wt),
                  "fixes": review.findings, "minor": list_items(review.minor)}
@@ -4722,7 +4892,8 @@ class ReadinessResult:
         return clip_text("\n\n".join(parts), COMMENT_MAX)
 
 
-COMMENT_MAX = 60000  # GitHub refuses a comment over 65,536 characters
+GITHUB_MAX = 65536  # characters: GitHub refuses a longer comment or PR body
+COMMENT_MAX = 60000  # what task-hub cuts a longer one to
 
 
 def clip_text(text, limit):
@@ -5256,15 +5427,15 @@ def run_task(t, say):
     if stage:  # read once: whatever starts `_run` again next must say so again
         t["resume_stage"] = t["resume_why"] = ""
         save_run(t)
-    for name in (REPORT_FILE, REVIEW_FILE, REPLAN_FILE):
-        if not (name == REPORT_FILE and stage in ("review", "finishing")):  # there, the report is the agent's
-            shared_unlink(wt / name)
+    for name in (REVIEW_FILE, REPLAN_FILE):
+        shared_unlink(wt / name)
     unhide_notes(t)  # a run cut short during a review had moved them out
     if stage in ("review", "finishing"):
         unhide_report(t)  # a run cut short while a Goldfish auditor or a light reviewer ran had moved it out
-    else:
-        held_report_file(t).unlink(missing_ok=True)
     say(f"== task {t['id']}: {t['title']} | agent {t['agent']} | {now()}")
+    if stage not in ("review", "finishing"):  # there, the report is the agent's. Else its agent writes it anew
+        set_aside_report(t, "drafts" if stage in ("agent", "retry") else "undelivered", say)
+        save_run(t)
     if sandbox_mode() != "off":
         say(f"== sandbox: user {sandbox_user()} (the agent and git run as that user, see docs/sandbox.md)")
     if stage:
@@ -5354,7 +5525,9 @@ def run_task(t, say):
         record["blocked_by"] = "finish error"
         say(f"== could not finish: {e}")
         try:
-            report_comment(t, blocked=f"task-hub could not finish the run: {str(e)[:300]}", report=report.strip())
+            kept = report_comment(t, blocked=f"task-hub could not finish the run: {str(e)[:300]}", report=report.strip())
+            if kept:
+                say(f"== the report is too long for a comment: cut there, the whole of it is in {home(kept)}")
             shared_unlink(wt / REPORT_FILE)
             set_status(t, BLOCKED, reason=f"task-hub could not finish the run: {str(e)[:300]}")
         except RuntimeError:  # GitHub unreachable too: the next sync sees the dead run and blocks the card
@@ -5425,9 +5598,14 @@ def finish(t, report, code, say, auto_review="", blocked_override="", again=Fals
         if sandbox_mode() == "off":
             git_shared(wt, "push", "-q", "-u", "origin", f"HEAD:{t['branch']}", check=True)
         head = git_shared(wt, "rev-parse", "HEAD").stdout.strip()
-        t["pr"] = upsert_pr(t, parsed.pr_body(t), bool(parsed.blocked), base.split("/", 1)[-1])
+        body, kept_pr = fit_report(t, parsed, lambda p: p.pr_body(t))
+        if kept_pr:
+            say(f"== the report is too long for the PR: cut there, the whole of it is in {home(kept_pr)}")
+        t["pr"] = upsert_pr(t, body, bool(parsed.blocked), base.split("/", 1)[-1])
         say(f"== PR: {t['pr']}")
-    body = parsed.issue_comment(t.get("pr", "") if ahead else "", resumed_line(t))
+    body, kept = fit_report(t, parsed, lambda p: p.issue_comment(t.get("pr", "") if ahead else "", run_lines(t, report)))
+    if kept:
+        say(f"== the report is too long for a comment: cut there, the whole of it is in {home(kept)}")
     if again and re.sub(RESUMED_LINE, "", issue(t)["report"]) == re.sub(RESUMED_LINE, "", body):
         say("== the report is on the Issue already")
     else:
@@ -5584,6 +5762,7 @@ def cleanup(t):
     wt = Path(t.get("worktree") or "")
     repo = clone_dir(t["repo"]) if t.get("repo") else None
     if t.get("worktree") and (DATA / "worktrees") in wt.parents and wt.exists():
+        set_aside_report(t, "undelivered")  # a run stopped at a usage limit, say, and its card then Done
         git_shared(repo, "worktree", "remove", "--force", wt)
         if wt.exists():  # a failed removal unregisters it but leaves the folder, which git then refuses to touch
             if sandbox_mode() == "off":
@@ -5849,8 +6028,9 @@ def merge_config():
 
 
 def read_queue():
-    """The queue's entries: {id, repo, pr, queued, step, since, fixed, ci_wait, rerun}; none when the file is missing.
-    rerun: {sha, checks: [{name, link}]}, the commit whose failed checks the queue ran again, and those checks."""
+    """The queue's entries: {id, repo, pr, queued, step, since, fixed, ci_wait, rerun, no_runner}; none when the file
+    is missing. rerun: {sha, checks: [{name, link}]}, the commit whose failed checks the queue ran again, and those
+    checks. no_runner: the cancelled checks that never got a runner (no_runner_of)."""
     q = read_json(MERGE_QUEUE).get("queue")
     return [e for e in q if isinstance(e, dict) and e.get("id") and e.get("pr")] if isinstance(q, list) else []
 
@@ -6179,6 +6359,48 @@ def rerun_of(e):
     return e["rerun"] if isinstance(e.get("rerun"), dict) else {}
 
 
+def no_runner_of(x):
+    """What a queue entry or a watched merge knows of the checks no runner took: {read: {key: whether it got no runner},
+    rerun: [the keys run again], runs: {run id: how often}}. key: a PR check's link, or a base run's id/attempt."""
+    kept = x["no_runner"] if isinstance(x.get("no_runner"), dict) else {}
+    return {"read": {}, "rerun": [], "runs": {}, **kept}
+
+
+def got_no_runner(x, key, read, in_time, save):
+    """Whether what key names never ran, for want of a runner: read() asks GitHub, once per key. While GitHub does
+    not answer, the caller's step is done again at the next check; past its time, it counts as the failure it looks
+    like."""
+    known = no_runner_of(x)
+    if key not in known["read"]:
+        try:
+            answer = bool(read())
+        except RuntimeError:
+            if in_time:
+                raise
+            return False
+        save(no_runner={**known, "read": {**known["read"], key: answer}})
+    return no_runner_of(x)["read"][key]
+
+
+def ran_again(x, keys, ids):
+    """x's no_runner once the runs ids, which keys name, were run again; and how often that makes, at most."""
+    known = no_runner_of(x)
+    runs = {**known["runs"], **{i: known["runs"].get(i, 0) + 1 for i in ids}}
+    return {**known, "rerun": known["rerun"] + keys, "runs": runs}, max(runs[i] for i in ids)
+
+
+def merge_rerun(repo, ids):
+    """Run the failed (and cancelled) jobs of these Actions runs again; "" when GitHub took them all, else why not."""
+    for run_id in ids:
+        try:
+            r = run(GH, "run", "rerun", run_id, "--failed", "--repo", repo, timeout=NET_SECONDS)
+        except FileNotFoundError:
+            raise RuntimeError(f"gh not found ({GH})") from None
+        if r.returncode != 0:  # no permission, a run too old
+            return f"rerun failed: {git_said(r)}"
+    return ""
+
+
 ACTIONS_RUN = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/actions/runs/(\d+)")
 ACTIONS_JOB = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/actions/runs/\d+/jobs?/(\d+)")
 # a failed test's line in a job's log: tests/run.py's `failed: <id>`, unittest's `FAIL: name (id)` (ERROR too),
@@ -6190,10 +6412,71 @@ LOG_STAMP = re.compile(r"^\d{4}-\d\d-\d\dT[\d:.]+Z ")  # GitHub's time at the st
 FAILED_TESTS_KEPT = 20  # per rerun: more failed at once is a broken change, not a flaky test
 
 
+def no_runner_check(e, c, in_time):
+    """Whether a PR's cancelled check never got a runner. GitHub's annotation says so; its job alone does not: one a
+    newer run cancelled while it was queued (`concurrency`) has no steps and no runner either."""
+    link = c.get("link") or ""
+    if c.get("bucket") != "cancel" or not (m := ACTIONS_JOB.match(link)):
+        return False
+    return got_no_runner(e, link, lambda: any(
+        "not acquired by Runner" in (a.get("message") or "")
+        for a in gh_json("api", f"repos/{e['repo']}/check-runs/{m[1]}/annotations") or []),
+        in_time, lambda **changes: queue_set(e, **changes))
+
+
+def rerun_waits(t, e, pr, settings, ids, checks, in_time, said):
+    """What the queue does now when the runs ids cannot be run again yet: GitHub refuses while one of a run's jobs
+    still runs. None when they can. checks: all that merge_ci read."""
+    if settings["required"]:  # the jobs that are not required run in the same runs: read them too
+        checks = pr_checks(e["pr"], False)
+    pending = [c.get("name") or "?" for c in checks if c.get("bucket") == "pending"
+               and (m := ACTIONS_RUN.match(c.get("link") or "")) and m[1] in ids]
+    if not pending:
+        return None
+    if not in_time:
+        return merge_block(t, e, f"its checks did not finish in {settings['ci_seconds'] // 60} min: "
+                                 f"{', '.join(pending)}; {said}")
+    ci_wait(t, e, pr, f"waiting for {', '.join(pending)}")
+    return f"waiting for {', '.join(pending)} before running the failed checks again"
+
+
+def ci_no_runner(t, e, pr, settings, stalled, checks, in_time):
+    """Checks no runner took: they say nothing about the PR, so run them again whatever [merge] rerun says, up to
+    NO_RUNNER_RERUNS times per run; then block, for the human to look at GitHub's runners."""
+    known, sha = no_runner_of(e), pr["headRefOid"]
+    names = ", ".join(c.get("name") or "?" for c in stalled)
+    links = ", ".join(c["link"] for c in stalled[:3])
+    fresh = [c["link"] for c in stalled if c["link"] not in known["rerun"]]
+    if not fresh:  # GitHub still lists the results that were run again
+        if in_time:
+            return "waiting for its checks to run again (GitHub had no runner)"
+        return merge_block(t, e, f"GitHub had no runner for {names}, and it did not run again in "
+                                 f"{settings['ci_seconds'] // 60} min: {links}")
+    ids = list(dict.fromkeys(ACTIONS_RUN.match(link)[1] for link in fresh))
+    if any(known["runs"].get(i, 0) >= NO_RUNNER_RERUNS for i in ids):
+        return merge_block(t, e, f"GitHub had no runner for {names}, {NO_RUNNER_RERUNS} reruns included; "
+                                 f"it never ran: {links}")
+    said = f"GitHub had no runner for {names}: {links}"
+    if waits := rerun_waits(t, e, pr, settings, ids, checks, in_time, said):
+        return waits
+    if why := merge_rerun(e["repo"], ids):
+        return merge_block(t, e, f"{said}; {why}")
+    known, times = ran_again(e, fresh, ids)
+    queue_set(e, no_runner=known, since=now())  # the new attempt gets its own ci_minutes
+    again = f"running it again ({times} of {NO_RUNNER_RERUNS})"
+    emit(t, "no-runner", pr=e["pr"], sha=sha, reason=f"GitHub had no runner for {names} on {sha[:7]}; {again}")
+    return f"GitHub had no runner for {names}; {again}"
+
+
 def ci_failed(t, e, pr, settings, failed, checks, in_time):
     """Some of the PR's checks failed. The first time on a commit ([merge] rerun = 1), run the failed jobs of their
     GitHub Actions runs again and keep waiting: a flaky test should not stop the queue. Failed on that commit
-    again, or not rerunnable: block. checks: all that merge_ci read, failed among them."""
+    again, or not rerunnable: block. A cancelled check that never got a runner is no failure (ci_no_runner); a real
+    one next to it is handled first. checks: all that merge_ci read, failed among them."""
+    stalled = [c for c in failed if no_runner_check(e, c, in_time)]
+    failed = [c for c in failed if c not in stalled]
+    if not failed:
+        return ci_no_runner(t, e, pr, settings, stalled, checks, in_time)
     sha, rerun = pr["headRefOid"], rerun_of(e)
     said = lambda twice=(): "; ".join(f"check {c.get('name') or '?'} failed{' twice' if c.get('name') in twice else ''}"
                                       f": {c.get('link') or e['pr']}" for c in failed[:3])
@@ -6218,24 +6501,10 @@ def ci_failed(t, e, pr, settings, failed, checks, in_time):
     if not all(runs):  # a check from outside GitHub Actions: nothing the queue can run again
         return merge_block(t, e, said())
     ids = list(dict.fromkeys(m[1] for m in runs))
-    if settings["required"]:  # the jobs that are not required run in the same runs: read them too
-        checks = pr_checks(e["pr"], False)
-    # GitHub cannot run a workflow run again while one of its jobs still runs: wait for those first
-    pending = [c.get("name") or "?" for c in checks if c.get("bucket") == "pending"
-               and (m := ACTIONS_RUN.match(c.get("link") or "")) and m[1] in ids]
-    if pending and not in_time:
-        return merge_block(t, e, f"its checks did not finish in {settings['ci_seconds'] // 60} min: "
-                                 f"{', '.join(pending)}; {said()}")
-    if pending:
-        ci_wait(t, e, pr, f"waiting for {', '.join(pending)}")
-        return f"waiting for {', '.join(pending)} before running the failed checks again"
-    for run_id in ids:
-        try:
-            r = run(GH, "run", "rerun", run_id, "--failed", "--repo", e["repo"], timeout=NET_SECONDS)
-        except FileNotFoundError:
-            raise RuntimeError(f"gh not found ({GH})") from None
-        if r.returncode != 0:  # no permission, a run too old: blocked, as without rerun
-            return merge_block(t, e, f"{said()}; rerun failed: {git_said(r)}")
+    if waits := rerun_waits(t, e, pr, settings, ids, checks, in_time, said()):
+        return waits
+    if why := merge_rerun(e["repo"], ids):  # blocked, as without rerun
+        return merge_block(t, e, f"{said()}; {why}")
     queue_set(e, rerun={"sha": sha, "checks": [{"name": c.get("name"), "link": c.get("link")} for c in failed]},
               since=now())  # the new attempt gets its own ci_minutes
     names = ", ".join(c.get("name") or "?" for c in failed)
@@ -6320,7 +6589,34 @@ def watch_merge(t, e, pr):
 def commit_runs(repo, sha):
     """The GitHub Actions runs of one commit, newest first."""
     return gh_json("run", "list", "--repo", repo, "--commit", sha, "--limit", "50",
-                   "--json", "databaseId,workflowName,status,conclusion,url,headSha") or []
+                   "--json", "databaseId,attempt,workflowName,status,conclusion,url,headSha") or []
+
+
+def run_key(r):
+    return f"{r.get('databaseId')}/{r.get('attempt') or 1}"
+
+
+def workflow_names(runs):
+    return ", ".join(r.get("workflowName") or "?" for r in runs)
+
+
+def watch_set(w, **changes):
+    w.update(changes)
+    change_merge_state(lambda s: [x.update(changes) for x in s["watch"]
+                                  if x["id"] == w["id"] and x.get("since") == w.get("since")])
+
+
+def no_runner_run(w, r, in_time):
+    """Whether a run that looks failed only failed to get a runner: GitHub then calls the run a `failure` and its job
+    `cancelled`, with no steps and no runner. (A run that `concurrency` cancelled is itself `cancelled`, so it is
+    never asked about.) A job that did run and fail makes the run a real failure."""
+    def read():
+        jobs = (gh_json("api", f"repos/{w['repo']}/actions/runs/{run_key(r).replace('/', '/attempts/')}/jobs?per_page=100")
+                or {}).get("jobs") or []
+        return any(j.get("conclusion") == "cancelled" and not j.get("steps") and not j.get("runner_name")
+                   for j in jobs) and not any(j.get("conclusion") in CI_FAILED for j in jobs)
+    return r.get("conclusion") == "failure" and got_no_runner(w, run_key(r), read, in_time,
+                                                              lambda **changes: watch_set(w, **changes))
 
 
 def ci_verdict(runs):
@@ -6342,12 +6638,13 @@ def ci_verdict(runs):
     return "green", list(latest.values())
 
 
-def new_failures(red, history):
+def new_failures(red, history, no_runner=lambda r: False):
     """(the red workflows that were not already failing before the merge, those still to be seen there).
     history: the runs of each commit before the merge, newest first, the nearest commit first; read only as far as
     needed. Each workflow is compared with the nearest commit where it passed or failed: one where it did not run,
     was cancelled or skipped tells nothing, so the commit before that one is read. A workflow that never passed or
-    failed in history counts as not failing."""
+    failed in history counts as not failing. no_runner(run): whether a failed run there only got no runner, which
+    tells nothing either."""
     commits, seen = iter(history), []
 
     def latest_at(i):
@@ -6369,7 +6666,7 @@ def new_failures(red, history):
             if old and old.get("status") != "completed":
                 unknown.append(r)
                 break
-            if old and old.get("conclusion") in CI_FAILED:
+            if old and old.get("conclusion") in CI_FAILED and not no_runner(old):
                 break
             if old and old.get("conclusion") in CI_PASSED:
                 new.append(r)
@@ -6424,8 +6721,8 @@ def base_green(repo, base, bad):
 
 def watch_step(w, settings):
     """Look at the CI of one merge commit on its base: nothing to do yet, done (green, or already red before it),
-    or a revert."""
-    waited, limit = seconds_since(w.get("since") or now()), settings["ci_seconds"]
+    a rerun (no runner took it), or a revert."""
+    waited, limit = seconds_since(w.get("rerun_at") or w.get("since") or now()), settings["ci_seconds"]
     if not w.get("sha"):
         sha = ((gh_json("pr", "view", w["pr"], "--json", "mergeCommit") or {}).get("mergeCommit") or {}).get("oid")
         if not sha:
@@ -6433,10 +6730,9 @@ def watch_step(w, settings):
                 watch_drop(w)
                 return f"GitHub did not name the merge commit of {w['pr']}; its {w['base']} CI is not watched"
             return f"waiting for GitHub to name the merge commit of {w['pr']}"
-        w["sha"] = sha
-        change_merge_state(lambda s: [x.update(sha=sha) for x in s["watch"] if x["id"] == w["id"]
-                                      and x.get("since") == w.get("since")])
-    verdict, runs = ci_verdict(commit_runs(w["repo"], w["sha"]))
+        watch_set(w, sha=sha)
+    every = commit_runs(w["repo"], w["sha"])
+    verdict, runs = ci_verdict(every)
     if verdict == "pending":
         if not runs and waited >= CHECKS_GRACE:  # none at all by now: the base has no CI to watch
             watch_drop(w)
@@ -6452,18 +6748,61 @@ def watch_step(w, settings):
         watch_drop(w)
         said = ", ".join(f"{r.get('workflowName') or '?'}: {r.get('conclusion')}" for r in runs)
         return f"the {w['base']} CI of its merge did not pass or fail ({said}); not judged"
+    no_runner = lambda r: no_runner_run(w, r, waited < limit)
+    stalled = [r for r in runs if no_runner(r)]
+    if len(stalled) == len(runs):
+        return base_no_runner(w, stalled, every, waited < limit)
+    runs = [r for r in runs if r not in stalled]  # those that did fail are judged first
     # the base before the merge, nearest first
     before = git_out(ensure_clone(w["repo"]), "rev-list", "--first-parent", f"--max-count={CI_LOOKBACK}",
                      f"{w['sha']}^1").split()
-    new, unknown = new_failures(runs, (commit_runs(w["repo"], c) for c in before))
+    new, unknown = new_failures(runs, (commit_runs(w["repo"], c) for c in before), no_runner)
     if unknown and waited < limit:
         return f"{w['base']} CI failed after its merge; waiting for the same workflows on the commit before it"
     new += unknown
+    if not new and stalled:
+        return base_no_runner(w, stalled, every, waited < limit)
     if not new:
         watch_drop(w)
-        return (f"{w['base']} CI failed after its merge, but {', '.join(r.get('workflowName') or '?' for r in runs)} "
+        return (f"{w['base']} CI failed after its merge, but {workflow_names(runs)} "
                 "failed before it too: not reverted")
     return revert_merge(w, new)
+
+
+def base_no_runner(w, stalled, every, in_time):
+    """The base's CI of a merge got no runner: run it again, up to NO_RUNNER_RERUNS times per run; then tell the human
+    that nothing checked the merge. Never a revert or a pause: the merge is not what is wrong."""
+    known, base, names = no_runner_of(w), w["base"], workflow_names(stalled)
+    fresh = [r for r in stalled if run_key(r) not in known["rerun"]]
+    ids = [str(r.get("databaseId")) for r in fresh]
+    t = {"id": w["id"], "title": w.get("title", ""), "repo": w["repo"]}
+    why = f"{NO_RUNNER_RERUNS} reruns included"
+    if not fresh:  # GitHub still lists the attempt that was run again
+        if in_time:
+            return f"waiting for the {base} CI of its merge to run again: {names}"
+        why = "and it did not run again"
+    elif all(known["runs"].get(i, 0) < NO_RUNNER_RERUNS for i in ids):
+        if git_out(ensure_clone(w["repo"]), "rev-parse", f"origin/{base}") != w["sha"]:
+            # the newer commit's CI covers this merge too; in a `concurrency` group a rerun here would cancel it
+            watch_drop(w)
+            return f"GitHub had no runner for the {base} CI of its merge ({names}), and {base} has moved on; not judged"
+        why = merge_rerun(w["repo"], ids)
+        if not why:
+            known, times = ran_again(w, [run_key(r) for r in fresh], ids)
+            watch_set(w, no_runner=known, rerun_at=now())  # the new attempt gets its own ci_minutes
+            again = f"running it again ({times} of {NO_RUNNER_RERUNS})"
+            emit(t, "no-runner", pr=w["pr"], sha=w["sha"],
+                 reason=f"GitHub had no runner for the {base} CI ({names}) after merging {w['pr']}; {again}")
+            return f"GitHub had no runner for the {base} CI of its merge ({names}); {again}"
+    gone = {r.get("workflowName") for r in stalled}
+    rest = [r for r in every if r.get("workflowName") not in gone]
+    if rest and in_time and ci_verdict(rest)[0] == "pending":  # another workflow can still fail: judge that one first
+        return f"waiting for the other {base} CI of its merge: {workflow_names(ci_verdict(rest)[1])}"
+    reason = (f"GitHub had no runner for the {base} CI ({names}) after merging {w['pr']}, {why}: "
+              f"{', '.join(r.get('url') or '?' for r in stalled)}; not reverted, and {base} is not checked")
+    watch_drop(w)
+    emit(t, "base-unchecked", pr=w["pr"], sha=w["sha"], reason=reason)
+    return reason
 
 
 def revert_merge(w, failed):
@@ -6593,29 +6932,39 @@ def cmd_fix(a):
             log.flush()
 
     wt, base = Path(t["worktree"]), f"origin/{a['base']}"
-    shared_unlink(wt / REPORT_FILE)
+    t["undelivered"] = t["drafts"] = ""  # the last run's: its own comments named them
+    set_aside_report(t, "undelivered", say)
     say(f"== task {t['id']}: conflict fix of {t['branch']} with {base} | agent {t['agent']} | {now()}")
     start = git_out(wt, "rev-parse", "HEAD")
     try:
         reason, report, conflicted, keep = fix_conflicts(t, wt, base, say)
     except RuntimeError as e:
-        reason, report, conflicted, keep = f"the conflict fix failed: {e}", "", [], False
+        # the agent may have written its report before the merge commit failed (a hook of the repo)
+        reason, report, conflicted, keep = f"the conflict fix failed: {e}", agent_file(wt / REPORT_FILE) or "", [], False
     if reason and not keep:  # nothing of it reaches the PR
         say(f"== {reason}")
         git_shared(wt, "merge", "--abort")
         git_shared(wt, "reset", "-q", "--hard", start)
         git_shared(wt, "clean", "-fdq")
     parsed = AgentReport(report)
-    body = "\n\n".join([f"{MERGE_MARK}\n\n## Merge queue",
-                        f"Blocked: {reason}" if reason else
-                        f"Resolved the conflicts of {t['branch']} with {base}"
-                        + (f" ({', '.join(conflicted)})" if conflicted else "") + " and pushed the merge commit.",
-                        *([f"### Report\n\n{parsed.report}"] if parsed.report else []),
-                        *([f"### Please review\n\n{parsed.review}"] if parsed.review else []),
-                        *([f"PR: {t['pr']}"] if t.get("pr") else [])])
+    render = lambda p: "\n\n".join([
+        f"{MERGE_MARK}\n\n## Merge queue",
+        f"Blocked: {reason}" if reason else
+        f"Resolved the conflicts of {t['branch']} with {base}"
+        + (f" ({', '.join(conflicted)})" if conflicted else "") + " and pushed the merge commit.",
+        *([f"### Blocked\n\n{p.blocked_text}"] if p.blocked_text != p.blocked else []),  # one line is in reason
+        *([f"### Report\n\n{p.report}"] if p.report else []),
+        *([f"### Please review\n\n{p.review}"] if p.review else []),
+        *filter(None, [undelivered_line(t, report)]),
+        *([f"PR: {t['pr']}"] if t.get("pr") else [])])
+    posted = False
     try:
         take_card(t)
+        body, kept = fit_report(t, parsed, render)
+        if kept:
+            say(f"== the report is too long for a comment: cut there, the whole of it is in {home(kept)}")
         comment(t, body)
+        posted = True
         if reason:
             set_status(t, BLOCKED, reason=f"merge queue: {reason}")
         else:
@@ -6623,6 +6972,8 @@ def cmd_fix(a):
                  + (f"; {t['agent']} resolved the conflicts in {', '.join(conflicted)}" if conflicted else ""))
     except RuntimeError as e:  # the push is done; a card left where it was is fixed by the queue's next check
         say(f"== could not report it: {e}")
+        if report.strip() and not posted:
+            say(f"== the agent's report is kept in {home(keep_report(t, parsed.issue_comment()))}")
     shared_unlink(wt / REPORT_FILE)
     set_stage(t, "")
     say(f"== task {t['id']}: conflict fix {'blocked' if reason else 'pushed'}.")
@@ -6745,9 +7096,11 @@ def sync(started_here=False):
                 kept, held = Path(t.get("worktree") or "/nonexistent") / REPORT_FILE, held_report_file(t)
                 report = agent_file(kept) or (held.read_text() if held.exists() else "")  # held: died in a review
                 reason = stopped_reason(t, why) if t.get("started") else "no run here"
-                report_comment(t, blocked=f"{reason}, see `task log {t['id']}`"
-                               if t.get("started") else "no run of this task on this machine",
-                               report=report.strip())
+                whole = report_comment(t, blocked=f"{reason}, see `task log {t['id']}`"
+                                       if t.get("started") else "no run of this task on this machine",
+                                       report=report.strip())
+                if whole:
+                    lines.append(f"report: task {t['id']}'s is too long for a comment, the whole of it is in {home(whole)}")
                 shared_unlink(kept)
                 held.unlink(missing_ok=True)
                 set_status(t, BLOCKED, reason=reason)
@@ -8289,7 +8642,7 @@ def show_json(t, i):
 def show_digest(t, i):
     """The same digest the events carry, rebuilt from the Issue: for events written without one, or to check later."""
     report = i["report"]
-    blocked = section(report, "Blocked").split("\n")[0].strip()
+    blocked = report_parts(report).get("Blocked", "").split("\n")[0].strip()
     replan = i["replans"][-1] if i["replans"] else ""
     if not blocked or f"\nBlocked: {blocked}\n" not in replan:  # a replan of an earlier block is out of date
         replan = ""
