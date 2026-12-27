@@ -584,9 +584,14 @@ def exe_bytes(script):
         return (Path(d) / "x.exe").read_bytes()
 
 
-FAKE_KIRO_IDE_EXE = r'''
+# Kiro's bin\kiro.cmd, in the form VS Code's bin\code.cmd has (a guess for Kiro: docs/windows.md, 10): a batch file
+# that finds the app from its own place and hands its arguments on with %*
+KIRO_IDE_CMD = ('@echo off\r\nsetlocal\r\n"@PYTHON@" "%~dp0..\\resources\\app\\out\\cli.py" %*\r\n'
+                "IF %ERRORLEVEL% NEQ 0 EXIT /b %ERRORLEVEL%\r\nendlocal\r\n")
+FAKE_KIRO_IDE = r'''
 import json, os, re, sys
-state = @STATE@  # {"installed": "0.6.0" or null, "refuse": "why" to fail an install}; every call is noted under "calls"
+state = os.path.join(os.path.dirname(os.path.abspath(__file__)), "kiro.json")
+# {"installed": "0.6.0" or null, "refuse": "why" to fail an install}; every call is noted under "calls"
 s = json.load(open(state))
 a = sys.argv[1:]
 s.setdefault("calls", []).append(a)
@@ -896,19 +901,25 @@ class SetupTest(unittest.TestCase):
         self.assertEqual(self.manifest(), m)
 
     def kiro_ide(self, installed=None, refuse=None):
-        """A fake Kiro IDE CLI (kiro.exe; its state in kiro.json beside it), found through TASK_TEST_IDE_CLIS."""
-        ide = self.root / "ide" / "bin" / "kiro.exe"
-        ide.parent.mkdir(parents=True, exist_ok=True)
-        write_exe(ide, FAKE_KIRO_IDE_EXE.replace("@STATE@", repr(str(ide.parent / "kiro.json"))))
-        (ide.parent / "kiro.json").write_text(json.dumps({"installed": installed, "refuse": refuse}))
-        self.env["TASK_TEST_IDE_CLIS"] = str(ide)
+        """A fake Kiro IDE CLI where Kiro's own is, bin\\kiro.cmd under the user folder, found through
+        TASK_TEST_IDE_CLIS. %TEMP%, where the .vsix is downloaded, is under the user folder too, as on a person's PC."""
+        local = self.home / "AppData" / "Local"
+        ide = local / "Programs" / "Kiro" / "bin" / "kiro.cmd"
+        self.ide_json = local / "Programs" / "Kiro" / "resources" / "app" / "out" / "kiro.json"
+        for d in (ide.parent, self.ide_json.parent, local / "Temp"):
+            d.mkdir(parents=True, exist_ok=True)
+        ide.write_bytes(KIRO_IDE_CMD.replace("@PYTHON@", sys.executable).encode("mbcs"))
+        (self.ide_json.parent / "cli.py").write_text(FAKE_KIRO_IDE, encoding="utf-8")
+        self.ide_json.write_text(json.dumps({"installed": installed, "refuse": refuse}))
+        self.env.pop("TMPDIR", None)  # Python looks at it before TEMP
+        self.env.update(TASK_TEST_IDE_CLIS=str(ide), TEMP=str(local / "Temp"), TMP=str(local / "Temp"))
         return ide
 
     def ide_state(self):
-        return json.loads((self.root / "ide/bin/kiro.json").read_text())
+        return json.loads(self.ide_json.read_text())
 
     def edit_ide(self, **changes):
-        self.root.joinpath("ide/bin/kiro.json").write_text(json.dumps({**self.ide_state(), **changes}))
+        self.ide_json.write_text(json.dumps({**self.ide_state(), **changes}))
 
     def put_vsix(self):
         """The release of this checkout's version carries the extension; returns the version."""
@@ -923,7 +934,7 @@ class SetupTest(unittest.TestCase):
         return next(line for line in out.splitlines() if line.startswith("9. "))
 
     def test_the_easy_setup_puts_the_board_extension_in_kiro_that_has_none_and_not_back_after_removal_with_a_space(self):
-        # the user folder is "ユーザー 名": Japanese and a space
+        # the user folder is "ユーザー 名", Japanese and a space: so are the places of kiro.cmd and of the .vsix
         self.ready()
         version = self.put_vsix()
         ide = self.kiro_ide()
@@ -931,6 +942,15 @@ class SetupTest(unittest.TestCase):
         self.assertIn(f"ボードの拡張: {version} installed in {ide}; reload the window", self.stage9(out))
         self.assertEqual(self.ide_state()["installed"], version)
         self.assertEqual(self.ide_state()["vsix"], "the extension")
+        calls = self.ide_state()["calls"]  # what came through cmd.exe and kiro.cmd's %*: each argument whole
+        self.assertIn(["--list-extensions", "--show-versions"], calls)
+        installs = [c for c in calls if c[:1] == ["--install-extension"]]
+        self.assertEqual([c[2:] for c in installs], [["--force"]], calls)
+        vsix, temp = Path(installs[0][1]), self.home / "AppData" / "Local" / "Temp"
+        self.assertIn(" ", str(ide))
+        self.assertIn(" ", str(temp))
+        self.assertEqual((vsix.parent.parent, vsix.name), (temp, f"task-hub-board-{version}.vsix"))
+        self.assertTrue(vsix.parent.name.startswith("task-hub-vsix-"), vsix)
         self.assertEqual(self.manifest()["installed"]["kiro-extension"], f"jyoka.task-hub-board@v{version}")
         # a new config.ini lets the approve button work: `task merge` needs the queue on
         config = (self.home / ".config/task-hub/config.ini").read_text(encoding="utf-8")
