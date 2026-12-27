@@ -75,7 +75,7 @@ flowchart LR
     <td width="50%" valign="top">
       <a href="docs/kiro-ide.md#10-ボードをサイドバーとステータスバーに出す拡張"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/media/kiro-board-dark.png"><img width="400" alt="The board in the Kiro sidebar, in Japanese: #14 Blocked with its reason, #12 In review with the verdict pass and PR #1 to click, and #13 running. The status bar reads 1 running, 1 waiting for review, 1 stopped." src="assets/media/kiro-board-light.png"></picture></a><br>
       <b>Board at your side</b><br>
-      See the board in a Claude Code pane, the Kiro sidebar, or <code>task list --watch</code>.
+      See the board in a Claude Code pane, the Kiro sidebar, or <code>task list --watch</code>. In the Kiro sidebar you can also start, approve, and send back.
     </td>
     <td width="50%" valign="top">
       <a href="docs/usage.md#見え方と手元に残るもの"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/media/list-dark.png"><img width="400" alt="task list in a terminal: #12 Add a search box to the notes list is In review with the verdict pass, #13 is In progress with its agent, #14 is Blocked, and #15 waits in Backlog. All four are for you/notes-app." src="assets/media/list-light.png"></picture></a><br>
@@ -87,7 +87,7 @@ flowchart LR
 
 task-hub took every picture here itself, on a made-up board ([docs/media.md](docs/media.md)).
 
-- **Goal check before Ready.** `task check <id>` has agents that know only the Goal and the code ([Goldfish](https://egm.dev/)) say GO or NO-GO ([how](docs/task-format.md#ready-の前の確かめtask-check)).
+- **Goal check before Ready.** `task check <id>` has agents that know only the Goal and the code ([Goldfish](https://egm.dev/)) say GO or NO-GO. For one card only, write a `Readiness: require` line in its Goal ([how](docs/task-format.md#ready-の前の確かめtask-check)).
 - **Continue after a stop.** A run stopped by a crash or a restart resumes once; one stopped by the usage limit waits for the reset ([how](docs/operations.md#利用の上限で止まった)).
 - **Alerts.** You need not watch: In review, Blocked, and runs over budget reach the OS or your phone without an LLM ([how](docs/notifications.md)).
 - **Merge queue.** `task merge` approves a PR. task-hub brings it up to date, waits for its checks, and merges it, one per repository at a time ([how](docs/operations.md#マージキュー)).
@@ -125,6 +125,7 @@ agent = claude
 Each run is reviewed before its PR by the same agent in a fresh context. To turn that off, add `reviewer = off`
 under `[runner]`. After a send-back, the next review checks only the findings and what changed since; `re_review = full`
 reads the whole PR again ([how](docs/task-format.md#差し戻しの後のレビューrunner-re_review)).
+For a Goldfish review of one card only, write a `Review: goldfish` line in its Goal ([how](docs/task-format.md#review-と-readinessカードごとの-goldfish)).
 A PR that changes only documents gets a light review of the Goal and the diff; `light_review = off` reviews it in full
 ([how](docs/task-format.md#docs-だけの変更の軽い確かめrunner-light_review)).
 [docs/setup.md](docs/setup.md) tells you how to prepare the GitHub Project (columns and fields), install the
@@ -182,7 +183,7 @@ archives the oldest Done cards.
 | `task new --title ... --repo owner/name --goal ...` | Registers a task (`--base`, `--agent`, `--research`, `--blocked-by 12,14`) |
 | `task start [<id>] [--agent name]` | Approves a Backlog card, or runs a Blocked card again |
 | `task comment <id> ("text" \| --file path \| -)` | Posts a comment on the task's Issue as you, for the record; the next run reads it. Changes nothing else |
-| `task send-back <id> ("text" \| --file path \| -)` | Posts the same comment, then runs the card again with it (from In review, wait for merge, or Blocked): same branch, same PR. A queued PR leaves the merge queue first ([usage.md](docs/usage.md#差し戻すtask-commenttask-send-back)) |
+| `task send-back <id> ("text" \| --file path \| - \| --choice number ["note"])` | Posts the same comment, then runs the card again with it (from In review, wait for merge, or Blocked): same branch, same PR. When a Blocked question lists options, `--choice 2` answers with the number alone. A queued PR leaves the merge queue first ([usage.md](docs/usage.md#差し戻すtask-commenttask-send-back)) |
 | `task watch` | Starts Ready cards automatically (every minute) |
 | `task intake` | Turns messages you send from your phone through [ntfy](https://ntfy.sh) into Backlog cards, and handles the Merge and Reject buttons of In review notifications ([operations.md](docs/operations.md#スマートフォンからカードを作るtask-intake)) |
 | `task check <id> [--no-write]` | Checks the Goal before Ready: GO or NO-GO on the Issue and in the Project's Readiness field (`[runner] readiness`: by default `warn` says when a card starts without a GO; `require` keeps it from starting) |

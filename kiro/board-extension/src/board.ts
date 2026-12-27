@@ -17,6 +17,7 @@ export type Files = { events: string; metrics: string; ini: string }
 export type Node = {
   id: string; label: string; description: string; tooltip: string; markdown?: string; icon: string; color?: string
   children?: Node[]; open?: boolean; link?: string; task?: string; decide?: boolean
+  col?: string // a card's column, for its row's buttons (Start on Backlog, Cancel on Backlog and Blocked)
 }
 export type Bar = { text: string; tooltip: string; warning: boolean }
 export type Badge = { value: number; tooltip: string } | undefined
@@ -82,7 +83,7 @@ const cardNode = (c: Card, d: Detail, group: string): Node => {
     d.pr && http(d.pr) ? `[${prLabel(d.pr)}](${href(d.pr)})` : '',
   ].filter(s => s !== '').join('\n\n')
   return {
-    id, task: c.id, ...(decidable(c.status) ? { decide: true } : {}), label: `#${c.id} ${c.title}`,
+    id, task: c.id, col, ...(decidable(c.status) ? { decide: true } : {}), label: `#${c.id} ${c.title}`,
     description: [repoTag(c.repo).name, label, time?.text ?? '', waits].filter(s => s !== '').join(' · '),
     tooltip: '', markdown, icon: ICONS[col] ?? 'question',
     color: col === 'In progress' && time?.color ? LATE[time.color] : THEME[STATUS_COLORS[col] ?? ''],

@@ -28,6 +28,7 @@ import tempfile
 import threading
 import time
 import types
+import unicodedata
 import unittest
 import unittest.mock
 import urllib.parse
@@ -393,10 +394,20 @@ elif cmd == ["run", "rerun"]:  # db["reruns"]: what was run again; db["rerun_fai
 elif a[0] == "api" and re.fullmatch(r"repos/[\w.-]+/[\w.-]+/actions/jobs/\d+/logs", a[1]):
     # REST: a job's log as plain text (db["job_logs"][job id]); db["job_log_reads"]: the jobs read. Without a log,
     # GitHub's 404 (its logs expired, or were deleted)
+    # Like gh 2.101: a log with terminal escape sequences is refused (exit 1) unless --allow-escape-sequences is
+    # given; db["gh_old"]: a gh that does not know that flag at all
     job = a[1].split("/")[-2]
+    if "--allow-escape-sequences" in a and db.get("gh_old"):
+        print("unknown flag: --allow-escape-sequences", file=sys.stderr)
+        sys.exit(1)
     db.setdefault("job_log_reads", []).append(job)
     if job in db.get("job_logs", {}):
         raw = db["job_logs"][job]
+        if "\x1b" in raw and "--allow-escape-sequences" not in a:
+            print("the response contains terminal escape sequences; pass --allow-escape-sequences to output it "
+                  "anyway", file=sys.stderr)
+            raw = ""
+            code = 1
     else:  # not fail(): the read is recorded all the same
         print("gh: Not Found (HTTP 404)", file=sys.stderr)
         code = 1
@@ -499,6 +510,11 @@ if "PIRECORDS" in prompt:  # ... or the way pi does
 mode = re.findall(r"MODE:(\w+)", prompt)[-1]  # the latest goal wins (re-runs keep the old report below it)
 report = "## Report\n\nAdded hello.txt. Ran the tests: 3 passed.\n\n## Please review\n\n- hello.txt: wording\n"
 print(f"fake agent working, mode {mode}")
+for kind in re.findall(r"\bNOTES=(\w+)", prompt)[:1]:  # leaves working notes, as worker/PROMPT.md asks (not once resumed)
+    if "# Resumed" not in prompt and "# Automated review feedback" not in prompt:
+        Path(".task-notes.md").write_bytes({"ok": b"## Done\nNOTE-MARKER-7 parser written\n## Next\ntests\n",
+                                           "empty": b"  \n", "bad": b"NOTE-MARKER-7 \xff\xfe\x00 broken \xc3(\n",
+                                           "huge": b"NOTE-MARKER-7 " + b"x" * 20000 + b" TAIL-END\n"}[kind])
 if mode in ("limit", "limitodd") and "# Resumed" not in prompt:  # Claude Code at its 5-hour limit; odd: no time said
     print("You've hit your session limit · " + ("resets 7:40am (Asia/Tokyo)" if mode == "limit" else "try again later"))
     sys.exit(1)
@@ -592,6 +608,13 @@ if mode == "docsonly":  # a PR of docs alone (tests/ci/scope.py): the README and
 if mode == "docsagents":  # Markdown, but one an agent reads as its instructions: not a document (is_doc)
     Path("README.md").write_text("app, see AGENTS.md\n")
     Path("AGENTS.md").write_text("# Agents\n\nRun the tests first.\n")
+if mode == "nfcagain":  # deletes the repo's NFD-named file and makes it anew under its NFC name, with new content
+    import unicodedata
+    nfd = next(n for n in os.listdir(".") if not n.isascii())
+    os.remove(nfd)
+    Path(unicodedata.normalize("NFC", nfd)).write_text("made anew\n")
+if mode == "precompose":  # turns git's precomposeunicode back on (the clone's config is the agent's to write)
+    subprocess.run(["git", "config", "core.precomposeunicode", "true"], check=True)
 if mode == "pycache":  # the test run left bytecode behind, in a repo without a .gitignore
     Path("__pycache__").mkdir(exist_ok=True)
     Path("__pycache__/hello.cpython-310.pyc").write_bytes(b"\x00bytecode")
@@ -640,6 +663,13 @@ if mode == "route":  # review items, then the learning route worker/PROMPT.md as
                "  - Explain yourself: why is the greeting a file, not code?\n")
 if mode in ("blocked", "stuck"):  # stuck = blocked before changing anything
     report = "## Blocked\n\nNeed the Stripe test key.\n\n" + report
+if mode == "choices":  # a Blocked with a question, options and a recommendation (worker/PROMPT.md)
+    report = ("## Blocked\n\nShould an empty name block saving?\n\n1. Block it and show an error\n"
+              "2. Save it as \"Untitled\"\n   under the name field\n\nRecommended: 1 (the other fields do)\n\n" + report)
+if mode == "badchoices":  # numbers that skip: not choices, but the text must stay
+    report = "## Blocked\n\nShould an empty name block saving?\n\n1. Block it\n3. Save it\n\n" + report
+if mode == "longblocked":  # several lines, no options: the Issue keeps all, the digest only the first
+    report = "## Blocked\n\nNeed the Stripe test key.\nIt is in the vault, not in the repo.\n\n" + report
 if mode == "utf16":  # what PowerShell 5.1's `>` and Out-File write on Windows
     Path(".task-report.md").write_text(report, encoding="utf-16")
 elif mode != "noreport":
@@ -672,7 +702,8 @@ prompt = sys.argv[-1]
 ''' + RUN_STAGE + r'''
 with open(os.environ["TASK_TEST_REVIEW_CALLS"], "a") as f:
     f.write(repr({"argv0": sys.argv[1:-1], "cwd": os.getcwd(), "prompt": prompt, "stage": run_stage(prompt),
-                  "report": Path(".task-report.md").exists()}) + "\n")  # what an `ls -a` in the worktree shows
+                  "report": Path(".task-report.md").exists(),
+                  "notes": Path(".task-notes.md").exists()}) + "\n")  # what an `ls -a` in the worktree shows
 if "USAGE" in prompt:
     import subprocess
     subprocess.run([os.environ["TASK_TEST_TRANSCRIPT"], "reviewer"], check=True)
@@ -1478,7 +1509,8 @@ class TaskTest(unittest.TestCase):
     # --- helpers ---
 
     def write_config(self, extra="", reviewer=False, replanner="", pass_env="", parallel="", review_retries="",
-                     readiness="off", review_mode="", re_review="", light_review="", review_stop_blocking=""):
+                     readiness="off", review_mode="", re_review="", light_review="", review_stop_blocking="",
+                     fallback=""):
         """readiness: off unless a test is about it (the default, warn, reads each Ready card's Issue once more);
         "" leaves it out, to the default."""
         cfg = self.root / ".config" / "task-hub" / "config.ini"
@@ -1490,6 +1522,7 @@ class TaskTest(unittest.TestCase):
                        + (f"replanner = {replanner}\n" if replanner else "")
                        + (f"pass_env = {pass_env}\n" if pass_env else "")
                        + (f"parallel = {parallel}\n" if parallel else "")
+                       + (f"fallback = {fallback}\n" if fallback else "")
                        + (f"review_retries = {review_retries}\n" if review_retries else "")
                        + (f"review_stop_blocking = {review_stop_blocking}\n" if review_stop_blocking else "")
                        + (f"review_mode = {review_mode}\n" if review_mode else "")
@@ -1746,6 +1779,126 @@ class TaskTest(unittest.TestCase):
         out = self.task("watch")
         self.assertIn("started[1]", out)
         self.assertEqual(self.wait(tid), "In review")
+
+    # --- a gh that never answers (a sleep and wake of the machine leaves a connection that is gone) ---
+
+    def hanging_gh(self, match, after=False, skip=0):
+        """Make gh hang for the call whose arguments contain `match` (the first, or after `skip` earlier ones): it
+        leaves a child holding gh's output open, and writes both pids to hang-pids.txt. Only that one call hangs.
+        after: the fake GitHub does the call first, then no answer comes."""
+        real = self.root / "gh"
+        wrapper = self.root / "hanggh"
+        hits, pids = self.root / "hang-hits.txt", self.root / "hang-pids.txt"
+        wrapper.write_text(f"""#!/usr/bin/env python3
+import os, subprocess, sys, time
+real = {str(real)!r}
+if {match!r} in " ".join(sys.argv[1:]):
+    with open({str(hits)!r}, "a") as f:
+        f.write("x")
+    if open({str(hits)!r}).read() == "x" * {skip + 1}:
+        if {after!r}:
+            subprocess.run([real, *sys.argv[1:]], stdout=subprocess.DEVNULL)
+        child = subprocess.Popen(["sleep", "300"])  # inherits the output pipes
+        with open({str(pids)!r}, "a") as f:
+            f.write(f"{{os.getpid()}} {{child.pid}}\\n")
+        time.sleep(300)
+os.execv(real, [real, *sys.argv[1:]])
+""")
+        wrapper.chmod(0o755)
+        self.env["TASK_GH"] = str(wrapper)
+        self.env["TASK_NET_SECONDS"] = "2"
+
+    def hung_pids(self):
+        f = self.root / "hang-pids.txt"
+        return [int(p) for line in f.read_text().split("\n") for p in line.split()] if f.exists() else []
+
+    def test_watch_goes_on_when_gh_never_answers(self):
+        tid = self.new()
+        self.move(tid, "Ready")
+        self.hanging_gh("items(first: 100", skip=1)  # the cards query of the check; the first is the start-up archive check
+        self.env["TASK_WATCH_ONCE"] = "1"
+        began = time.time()
+        r = subprocess.run([str(BIN), "watch"], env=self.env, capture_output=True, text=True, timeout=60,
+                           stdin=subprocess.DEVNULL)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertLess(time.time() - began, 40)
+        errors = [line for line in r.stdout.splitlines() if line.startswith("error:")]
+        self.assertEqual(len(errors), 1, r.stdout)
+        self.assertRegex(errors[0], r"gh api graphql timed out after 2s")
+        self.assertNotIn("query=", r.stdout)
+        pids = self.hung_pids()
+        self.assertTrue(pids)
+        self.wait_for(lambda: all(process_gone(p) for p in pids), what=lambda: f"hung gh {pids} to be gone")
+        self.assertEqual(self.status(tid), "Ready")  # nothing started, nothing blocked
+
+    def test_a_write_that_timed_out_is_not_done_twice(self):
+        tid = self.new()
+        self.move(tid, "Ready")
+        self.hanging_gh("item-edit", after=True)  # the move to In progress reaches GitHub, but no answer comes
+        self.env["TASK_WATCH_ONCE"] = "1"
+        r = subprocess.run([str(BIN), "watch"], env=self.env, capture_output=True, text=True, timeout=60,
+                           stdin=subprocess.DEVNULL)
+        self.assertIn("timed out after 2s", r.stdout)
+        self.assertEqual(self.status(tid), "In progress")  # it did reach GitHub
+        self.assertTrue((self.root / ".local/state/task-hub/board-cache.stale").exists())  # the cache knows it may be stale
+        pids = self.hung_pids()
+        self.wait_for(lambda: all(process_gone(p) for p in pids), what=lambda: f"hung gh {pids} to be gone")
+        self.assertEqual(len(self.hung_pids()), 2)  # one call, one retry never made
+        self.env["TASK_GH"] = str(self.root / "gh")  # GitHub answers again
+        out = self.task("watch")
+        self.assertNotIn("started[", out)  # not started a second time
+        self.assertEqual(self.status(tid), "In progress")  # and not blocked for the lost answer: the run record's
+        self.assertEqual(len(self.agent_calls()), 0)  # two minutes of grace, then a resume or a Blocked with its own why
+
+    def aborted_start(self, tid, after):
+        """Start the Ready card with the move to In progress hanging (after: it reached GitHub first), then let
+        alive()'s two minutes of grace pass. Returns the run record as the aborted start left it."""
+        self.hanging_gh("item-edit", after=after)
+        self.env["TASK_WATCH_ONCE"] = "1"
+        r = subprocess.run([str(BIN), "watch"], env=self.env, capture_output=True, text=True, timeout=60,
+                           stdin=subprocess.DEVNULL)
+        self.assertIn("timed out after 2s", r.stdout)
+        pids = self.hung_pids()
+        self.wait_for(lambda: all(process_gone(p) for p in pids), what=lambda: f"hung gh {pids} to be gone")
+        self.env["TASK_GH"] = str(self.root / "gh")  # GitHub answers again
+        record = json.loads(self.run_file(tid).read_text())
+        self.assertEqual((record["stage"], record["pid"]), ("preparing", ""))  # its `_run` never began
+        record["started"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 200))
+        self.run_file(tid).write_text(json.dumps(record))
+        return record
+
+    def test_a_start_that_timed_out_keeps_the_comments_for_the_next_start(self):
+        tid = self.new("blocked")
+        self.task("start", tid)
+        self.assertEqual(self.wait(tid), "Blocked")
+        self.wait_ended(tid)
+        record = json.loads(self.run_file(tid).read_text())
+        record["started"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 600))
+        self.run_file(tid).write_text(json.dumps(record))  # the earlier run, well before the answer
+        db = self.gh()
+        db["issues"][tid]["body"] = "Say hello. MODE:ok"
+        db["issues"][tid]["comments"].append(  # the answer: after the earlier run, before the aborted start
+            {"body": "The test key is in the vault.", "user": {"login": "jyoka", "type": "User"},
+             "createdAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 400))})
+        self.save_db(db)
+        self.move(tid, "Ready")
+        self.aborted_start(tid, after=False)
+        self.assertEqual(self.status(tid), "Ready")  # the move never reached GitHub
+        self.task()
+        self.assertEqual(self.wait(tid), "In review", self.comments(tid)[-1])
+        prompt = self.agent_calls()[-1]["prompt"]
+        self.assertIn("# Comments since the earlier run", prompt)
+        self.assertIn("> The test key is in the vault.", prompt)
+
+    def test_a_start_that_timed_out_after_reaching_github_is_no_resume(self):
+        tid = self.new()
+        self.move(tid, "Ready")
+        self.aborted_start(tid, after=True)
+        self.assertEqual(self.status(tid), "In progress")  # the move did reach GitHub
+        out = self.task()
+        self.assertIn(f"resumed: task {tid} at preparing", out)
+        self.assertEqual(self.wait(tid), "In review", self.comments(tid)[-1])
+        self.assertEqual(json.loads(self.run_file(tid).read_text())["resumes"], "")  # its agent never ran: not counted
 
     # --- choosing ---
 
@@ -2552,6 +2705,31 @@ class TaskTest(unittest.TestCase):
         self.assertIn("# Agent report", prompt)
         self.assertNotIn("# Goldfish review", prompt)
 
+    def add_goal_line(self, tid, line):
+        """What the human writes in the Goal on GitHub: one more line at its end."""
+        db = self.gh()
+        db["issues"][tid]["body"] += f"\n\n{line}\n"
+        self.save_db(db)
+
+    def test_a_review_line_in_the_goal_chooses_that_cards_review_mode_over_the_config(self):
+        for config_mode, line, expected in (("agent", "- **Review: goldfish**", "goldfish"),
+                                            ("goldfish", "review: AGENT.", "agent"),
+                                            ("", "Review: fish", "agent")):  # an unknown value: as if not written
+            with self.subTest(config_mode or "default", line=line):
+                self.write_config(reviewer=True, review_mode=config_mode)
+                tid, plain = self.new("ok", "with the line"), self.new("ok", "without")
+                self.add_goal_line(tid, line)
+                for t in (tid, plain):
+                    self.task("start", t)
+                    self.assertEqual(self.wait(t), "In review")
+                self.assertEqual(self.review_line(self.comments(tid)[-1])["mode"], expected)
+                self.assertEqual(self.review_line(self.comments(plain)[-1])["mode"], config_mode or "agent")
+        research = self.new("nochange REVIEW=boldpass", "Compare search libraries", "jyoka/app", "--research")
+        self.add_goal_line(research, "Review: goldfish")  # a research report is its deliverable: still the one reviewer
+        self.task("start", research)
+        self.assertEqual(self.wait(research), "In review")
+        self.assertIn("# Agent report", self.reviewer_calls()[-1]["prompt"])
+
     def test_review_trial_reviews_a_commit_in_either_mode_and_writes_nothing(self):
         """`task review --no-write`: what docs/lessons.md compares the modes with, on past cards' PRs."""
         self.write_config()
@@ -2862,6 +3040,46 @@ class TaskTest(unittest.TestCase):
         self.task("start", tid)
         self.assertEqual(self.wait(tid), "In review")
         self.assertEqual(len(self.agent_calls()), 1)
+
+    def test_a_card_whose_agent_is_not_ready_runs_with_the_fallback_and_keeps_its_agent(self):
+        bad = self.check_script("loggedout", ["OAuth session expired"], 1)
+        self.write_config(f"\n[check]\nfake = {bad}\n", reviewer="agent", fallback="other")
+        tid = self.new("ok")
+        self.task("start", tid)
+        self.assertEqual(self.wait(tid), "In review")
+        calls = self.agent_calls()
+        self.assertEqual([c["argv0"] for c in calls], [["--other"], ["--other"]])  # the review follows the run's agent
+        said = [c for c in self.comments(tid) if c.startswith("<!-- task-hub agent -->")]
+        self.assertEqual(len(said), 1)
+        self.assertIn('fake is not ready, so other runs it ([runner] fallback): agent "fake" is not ready', said[0])
+        self.assertIn("OAuth session expired", said[0])
+        self.assertEqual([e["event"] for e in self.events_of(tid) if e["event"] == "agent fallback"], ["agent fallback"])
+        card = json.loads(self.task("show", tid, "--json"))["task"]
+        self.assertIn(card["agent"], ("", "fake"))  # the next run tries the card's own agent first again
+
+    def test_no_ready_fallback_blocks_and_names_every_agent_tried(self):
+        bad = self.check_script("loggedout", ["Not logged in"], 1)
+        self.write_config(f"\n[check]\nfake = {bad}\nother = {bad}\n", fallback="other")
+        tid = self.new("ok")
+        self.task("start", tid)
+        self.assertEqual(self.status(tid), "Blocked")
+        self.assertEqual(self.agent_calls(), [])
+        why = self.comments(tid)[-1]
+        self.assertIn('agent "fake" is not ready', why)
+        self.assertIn("[runner] fallback other: not ready either", why)
+
+    def test_a_ready_agent_never_goes_to_the_fallback_and_a_typo_in_it_is_told_at_once(self):
+        self.write_config(fallback="other")
+        tid = self.new("ok")
+        self.task("start", tid)
+        self.assertEqual(self.wait(tid), "In review")
+        self.assertEqual([c["argv0"] for c in self.agent_calls()], [[]])
+        self.assertEqual([e for e in self.events_of(tid) if e["event"] == "agent fallback"], [])
+        self.write_config(fallback="nope")
+        typo = self.new("ok")
+        self.task("start", typo)
+        self.assertEqual(self.status(typo), "Blocked")
+        self.assertIn('unknown agent "nope" in [runner] fallback', self.comments(typo)[-1])
 
     def new_with_goal(self, goal):
         out = self.task("new", "--title", "Add hello", "--repo", "jyoka/app", "--goal", goal)
@@ -5341,7 +5559,8 @@ class TaskTest(unittest.TestCase):
         blocks = re.findall(r"(?ms)^```markdown\n(.*?)^```", prompt)
         self.assertEqual([re.findall(r"(?m)^#+ .*", b) for b in blocks],
                          [["## Report", "### Summary", "### How to check it yourself", "### Details",
-                           "## Please review"], ["## Blocked"]])
+                           "## Please review"], ["## Blocked"], ["## Blocked"]])  # the 2nd: a question with options
+        self.assertIn("\n1. ", blocks[2])  # the example is options, as choices_of reads them
         self.assertRegex(blocks[0], r"^## Report\n\n### Summary\n\n- ")  # the summary is the first thing in it
         self.assertIn("### How to check it yourself\n\n1. ", blocks[0])  # card 3 (task-gpui) looks for this heading
         for words in ("3 to 5 short bullets", "commands,\ncommit hashes, and line numbers out of it",
@@ -5487,6 +5706,58 @@ class TaskTest(unittest.TestCase):
         self.assertIn("hello.txt", files)
         self.assertNotIn("__pycache__", files)
         self.assertNotIn("stray.pyc", files)
+
+    NFD = unicodedata.normalize("NFD", "\u30c9\u30ad\u30e5\u30e1\u30f3\u30c8.csv")  # a Japanese name, as macOS's tools spell it
+
+    def nfd_file_on_origin(self):
+        """A file tracked under its NFD name (dakuten apart), as a Mac pushes it: git on macOS sets precomposeunicode
+        on a new clone, so task-hub's clone read it as NFC and `add -A` added it again under that name."""
+        bare = self.root / "origins" / "jyoka/app.git"
+        seed = self.root / "seed-nfd"
+        raw = ["git", "-c", "core.precomposeunicode=false", "-C", str(seed)]
+        subprocess.run(["git", "clone", "-q", str(bare), str(seed)], check=True, capture_output=True)
+        (seed / self.NFD).write_text("keyword,volume\n")
+        subprocess.run([*raw, "add", "-A"], check=True)
+        subprocess.run([*raw, "commit", "-qm", "nfd"], check=True, env=self.env)
+        subprocess.run([*raw, "push", "-q", "origin", "main"], check=True, capture_output=True)
+        shutil.rmtree(seed)
+
+    def pr_paths(self, tid):
+        """The paths the task's branch changes from main, byte for byte as git keeps them (status letter, path)."""
+        bare = self.root / "origins" / "jyoka/app.git"
+        out = subprocess.run(["git", "-c", "core.precomposeunicode=false", "-C", str(bare), "diff", "--name-status",
+                              "--no-renames", "-z", "main", f"task/{tid}"], capture_output=True, text=True).stdout
+        parts = [x for x in out.split("\0") if x]
+        return sorted(zip(parts[::2], parts[1::2]))
+
+    # precomposeunicode exists only in git for macOS: elsewhere this run passes as it did before the fix
+    def test_file_with_an_nfd_name_is_not_added_again_under_its_nfc_name(self):
+        self.nfd_file_on_origin()
+        tid = self.new("ok")
+        self.task("start", tid)
+        self.assertEqual(self.wait(tid), "In review")
+        self.assertEqual(self.pr_paths(tid), [("A", "hello.txt")])
+        if sys.platform == "darwin":  # the clone task-hub made is set so, for the agent's own git too
+            clone = self.root / ".local/share/task-hub/repos/jyoka/app"
+            self.assertEqual(subprocess.run(["git", "-C", str(clone), "config", "core.precomposeunicode"],
+                                            capture_output=True, text=True).stdout.strip(), "false")
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS takes a name in NFC and in NFD as one file; Linux does not")
+    def test_nfd_named_file_is_not_doubled_when_the_agent_turns_precompose_back_on(self):
+        self.nfd_file_on_origin()
+        tid = self.new("precompose")
+        self.task("start", tid)
+        self.assertEqual(self.wait(tid), "In review")
+        self.assertEqual(self.pr_paths(tid), [("A", "hello.txt")])
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS takes a name in NFC and in NFD as one file; Linux does not")
+    def test_nfd_named_file_made_anew_under_its_nfc_name_stays_one_file(self):
+        self.nfd_file_on_origin()
+        tid = self.new("nfcagain")
+        self.task("start", tid)
+        self.assertEqual(self.wait(tid), "In review")
+        self.assertEqual(self.pr_paths(tid), [("A", "hello.txt"), ("M", self.NFD)])  # its new content, its old name
+        self.assertIn("under its other Unicode form", (self.root / f".local/state/task-hub/logs/{tid}.log").read_text())
 
     def test_reviewer_sees_the_goal_and_new_files(self):
         self.write_config(reviewer=True)
@@ -5819,6 +6090,109 @@ class TaskTest(unittest.TestCase):
         self.assertIn("> The test key is in the vault.\n> 鍵は金庫に。", second)
         self.assertIn("An earlier run of this task stopped", second)
 
+    # --- Blocked with choices: shown everywhere, answered with `task send-back --choice` ---
+
+    def blocked_with(self, mode):
+        tid = self.new(mode)
+        self.task("start", tid)
+        self.assertEqual(self.wait(tid), "Blocked")
+        self.wait_ended(tid)
+        return tid
+
+    def test_choices_of_reads_only_a_clean_question_with_two_or_three_options(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("th", BIN.parent / "task_hub.py")
+        th = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(th)
+        ok = "Q?\n\n1. A\n2. B\n   more\n3. C\n\nRecommended: 2 (why)"
+        self.assertEqual(th.choices_of(ok), ("Q?", ["A", "B more", "C"], 2))
+        self.assertEqual(th.choices_of("Q?\n1. A\n2. B"), ("Q?", ["A", "B"], 0))
+        self.assertEqual(th.choices_of("Q?\n1. A\n2. B\nRecommended: 9")[2], 0)  # a number that does not fit: no star
+        for bad in ("", "Need the key.", "Need the key.\nIt is in the vault.", "Q?\n1. A", "Q?\n1. A\n2. B\n3. C\n4. D",
+                    "Q?\n1. A\n3. B", "Q?\n2. A\n3. B", "Q?\n- A\n- B", "Q?\n1. A\n2. B\nAlso this.",
+                    "Q?\n1. A\n2. B\n\nQ2?\n1. A\n2. B", "1. A\n2. B\n3. C", "Q" * 241 + "\n1. A\n2. B",
+                    "Q?\n1. A\n2. " + "x" * 101, "Recommended: 1\n1. A\n2. B"):
+            self.assertEqual(th.choices_of(bad), ("", [], 0), bad)
+
+    def test_a_blocked_with_choices_shows_them_on_the_issue_the_pr_the_event_and_the_notification(self):
+        tid = self.blocked_with("choices")
+        last = self.comments(tid)[-1]
+        self.assertIn('## Blocked\n\nShould an empty name block saving?\n\n1. Block it and show an error\n'
+                      '2. Save it as "Untitled"\n   under the name field\n\nRecommended: 1 (the other fields do)', last)
+        self.assertIn("Recommended: 1", self.pr(tid)["body"])
+        d = self.events_of(tid)[-1]["digest"]
+        self.assertEqual(d["reason"], "Should an empty name block saving?")
+        self.assertEqual(d["choices"], ["1. Block it and show an error (recommended)",
+                                        '2. Save it as "Untitled" under the name field'])
+        self.wait_for(lambda: self.notifications_of(tid, "Blocked"))
+        body = self.notifications_of(tid, "Blocked")[0][-1]
+        self.assertIn("reason: Should an empty name block saving?\nchoices: 1. Block it and show an error (recommended)\n"
+                      "choices: 2. Save it", body)
+        digest = self.task("events", "--digest")
+        self.assertIn("choices: 1. Block it and show an error (recommended)", digest)
+
+    def test_an_old_one_line_blocked_and_a_broken_one_keep_the_text_and_never_stop_the_run(self):
+        one = self.blocked_with("blocked")
+        self.assertIn("## Blocked\n\nNeed the Stripe test key.\n\n## Report", self.comments(one)[-1])
+        self.assertEqual(self.events_of(one)[-1]["digest"]["reason"], "Need the Stripe test key.")
+        self.assertNotIn("choices", self.events_of(one)[-1]["digest"])
+        long = self.blocked_with("longblocked")
+        self.assertIn("Need the Stripe test key.\nIt is in the vault, not in the repo.", self.comments(long)[-1])
+        self.assertEqual(self.events_of(long)[-1]["digest"]["reason"], "Need the Stripe test key.")
+        bad = self.blocked_with("badchoices")
+        self.assertIn("1. Block it\n3. Save it", self.comments(bad)[-1])
+        self.assertNotIn("choices", self.events_of(bad)[-1]["digest"])
+        self.assertEqual(self.status(bad), "Blocked")
+
+    def test_send_back_choice_answers_with_one_comment_and_reruns_on_the_same_pr(self):
+        tid = self.blocked_with("choices")
+        url = self.pr(tid)["url"]
+        before = len(self.comments(tid))
+        out = self.task("send-back", tid, "--choice", "2", "Only for new users.")
+        self.assertIn("  answer: 2\n", out)
+        mine = self.comments(tid)[before:before + 1]
+        self.assertEqual(mine, ['Answer: 2. Save it as "Untitled" under the name field\n\n'
+                                "Question: Should an empty name block saving?\n\nOnly for new users.\n"])
+        self.wait(tid)
+        self.wait_ended(tid)
+        prompt = self.agent_calls()[1]["prompt"]
+        self.assertIn("> Answer: 2. Save it as", prompt)
+        self.assertIn("> Only for new users.", prompt)
+        self.assertEqual(self.pr(tid)["url"], url)
+        self.assertEqual(len(self.gh()["prs"]), 1)
+
+    def test_send_back_choice_works_without_a_note_and_a_text_still_works(self):
+        tid = self.blocked_with("choices")
+        before = len(self.comments(tid))
+        self.task("send-back", tid, "--choice", "1")
+        self.assertTrue(self.comments(tid)[before].startswith("Answer: 1. Block it and show an error\n\nQuestion:"))
+        self.assertNotIn("(recommended)", self.comments(tid)[before])
+        self.wait(tid)
+        self.wait_ended(tid)
+        again = self.blocked_with("choices")
+        self.assertIn("  from: Blocked\n", self.task("send-back", again, "Just block it."))
+        self.assertEqual(self.comments(again)[-1].strip(), "Just block it.")
+        self.wait(again)
+        self.wait_ended(again)  # the rerun still writes under .local: tearDown removes the folder
+
+    def test_send_back_choice_refuses_without_writing_anything(self):
+        plain = self.blocked_with("blocked")
+        withc = self.blocked_with("choices")
+        ok = self.new("ok")
+        self.task("start", ok)
+        self.assertEqual(self.wait(ok), "In review")
+        self.wait_ended(ok)
+        calls, counts = len(self.agent_calls()), {t: len(self.comments(t)) for t in (plain, withc, ok)}
+        self.assertIn("no question with choices", self.task("send-back", plain, "--choice", "1", code=1))
+        self.assertIn("the question has 2 options", self.task("send-back", withc, "--choice", "3", code=1))
+        self.assertIn("not Blocked", self.task("send-back", ok, "--choice", "1", code=1))
+        self.assertIn("needs the number", self.task("send-back", withc, "--choice", "0", code=2))
+        self.assertIn("needs the number", self.task("send-back", withc, "--choice", "x", code=2))
+        self.move(withc, "In review")  # dragged away by hand
+        self.assertIn("not Blocked", self.task("send-back", withc, "--choice", "1", code=1))
+        self.assertEqual({t: len(self.comments(t)) for t in (plain, withc, ok)}, counts)
+        self.assertEqual(len(self.agent_calls()), calls)
+
     def test_send_back_takes_a_queued_pr_out_of_the_merge_queue(self):
         self.queue_on()
         tid = self.new("ok")
@@ -6138,6 +6512,115 @@ class TaskTest(unittest.TestCase):
         self.assertIn("Resumed once at retry: the run process is gone.", last)
         record = self.metrics(1)[-1]
         self.assertEqual((record["resumed"], record["retried"], record["reviews"]), (["retry"], True, ["pass"]))
+
+    # --- the agent's working notes (.task-notes.md), given back to it when it is resumed ---
+
+    def notes_file(self, tid):
+        return Path(self.run_state(tid)["worktree"]) / ".task-notes.md"
+
+    def test_notes_go_into_a_resume_in_place_and_a_resume_from_sync(self):
+        """lld.md 9: the agent's own notes follow # Resumed, in both ways a run is resumed; the PR never has them,
+        and a run that ends with its report deletes them."""
+        for how in ("in place", "from sync"):
+            with self.subTest(how):
+                tid = self.new("slow NOTES=ok")
+                self.task("start", tid)
+                self.wait_for(lambda: "waiting" in self.task("log", tid))
+                before = len(self.agent_calls())
+                if how == "in place":
+                    os.killpg(int(self.run_state(tid)["agent_pid"]), signal.SIGKILL)
+                else:
+                    self.kill_run_and_agent(tid)
+                    self.task()
+                self.assertEqual(self.wait(tid), "In review")
+                prompt = self.agent_calls()[before]["prompt"]
+                self.assertIn("# Resumed", prompt)
+                self.assertRegex(prompt, r"# Your notes from before\n\n.*the files are right\.\n\n## Done\nNOTE-MARKER-7")
+                self.assertNotIn("# Your notes from before", self.agent_calls()[before - 1]["prompt"])
+                self.assertEqual(self.origin_files(f"task/{tid}"), ["README.md", "hello.txt"])
+                self.wait_for(lambda: not self.notes_file(tid).exists())  # the run ended with its report
+
+    def test_notes_of_a_run_that_ended_without_a_report_go_into_the_next_start(self):
+        """Resumed once and stopped again: Blocked. The notes stay, and the person's restart gives them to the agent."""
+        tid = self.new("frozen NOTES=ok")
+        self.task("start", tid)
+        self.kill_run_and_agent(tid)
+        self.task()
+        self.wait_for(lambda: len(self.agent_calls()) == 2 and self.run_state(tid).get("agent_pid"))
+        self.kill_run_and_agent(tid)
+        self.task()
+        self.assertEqual(self.status(tid), "Blocked")
+        self.assertIn("NOTE-MARKER-7", self.notes_file(tid).read_text())
+        self.task("start", tid)
+        self.wait_for(lambda: len(self.agent_calls()) == 3)
+        prompt = self.agent_calls()[2]["prompt"]
+        self.assertNotIn("# Resumed", prompt)
+        self.assertIn("# Your notes from before", prompt)
+        self.assertIn("## Done\nNOTE-MARKER-7", prompt)
+
+    def test_notes_of_a_run_that_ended_with_its_report_are_not_given_to_the_next_run(self):
+        tid = self.new("ok NOTES=ok")
+        self.task("start", tid)
+        self.assertEqual(self.wait(tid), "In review")
+        self.wait_for(lambda: not self.notes_file(tid).exists())
+        self.assertEqual(self.origin_files(f"task/{tid}"), ["README.md", "hello.txt"])
+        self.move(tid, "Ready")
+        self.task()
+        self.wait_for(lambda: len(self.agent_calls()) == 2)
+        self.assertNotIn("NOTE-MARKER-7", self.agent_calls()[1]["prompt"])
+
+    def test_a_reviewer_never_sees_the_notes_and_a_run_cut_short_in_review_keeps_them(self):
+        self.write_config(reviewer=True)
+        tid = self.new("ok REVIEW=edithang NOTES=ok")
+        self.task("start", tid)
+        self.kill_run_during_review(tid)
+        held = self.root / ".local/share/task-hub/prompts" / f"{tid}-notes.md"
+        self.assertIn("NOTE-MARKER-7", held.read_text())  # out of the worktree, not lost
+        self.assertFalse(self.notes_file(tid).exists())
+        self.task()
+        self.assertEqual(self.wait(tid), "In review")
+        calls = self.reviewer_calls()
+        self.assertEqual(len(calls), 2)
+        for call in calls:
+            self.assertFalse(call["notes"])
+            self.assertNotIn("NOTE-MARKER-7", call["prompt"])
+            self.assertNotIn(".task-notes.md", call["prompt"])
+        self.assertEqual(len(self.agent_calls()), 1)
+        self.assertFalse(held.exists())
+
+    def test_a_resume_goes_on_with_notes_that_are_empty_broken_or_too_big(self):
+        for kind in ("empty", "bad", "huge"):
+            with self.subTest(kind):
+                tid = self.new(f"slow NOTES={kind}")
+                self.task("start", tid)
+                self.wait_for(lambda: "waiting" in self.task("log", tid))
+                before = len(self.agent_calls())
+                os.killpg(int(self.run_state(tid)["agent_pid"]), signal.SIGKILL)
+                self.assertEqual(self.wait(tid), "In review")
+                prompt = self.agent_calls()[before]["prompt"]
+                self.assertIn("# Resumed", prompt)
+                if kind == "empty":
+                    self.assertNotIn("# Your notes from before", prompt)
+                else:
+                    self.assertIn("NOTE-MARKER-7", prompt)
+                if kind == "bad":
+                    self.assertNotIn("\x00", prompt)
+                if kind == "huge":
+                    self.assertIn("(cut at 6000 characters)", prompt)
+                    self.assertNotIn("TAIL-END", prompt)
+
+    def test_notes_are_read_the_way_the_report_is(self):
+        """[sandbox] mode = user: read_notes, hide_notes and unhide_notes go through shared_read/shared_write, as the
+        report does, so a link the agent put there leads only to what its user could read (no Linux user needed)."""
+        src = (Path(__file__).resolve().parents[1] / "bin/task_hub.py").read_text()
+        body = lambda name: src.split(f"def {name}(", 1)[1].split("\ndef ", 1)[0]
+        self.assertIn("agent_file(", body("read_notes"))
+        self.assertIn("shared_read(", body("hide_notes"))
+        self.assertIn("shared_unlink(", body("hide_notes"))
+        self.assertIn("shared_write(", body("unhide_notes"))
+        for name in ("read_notes", "hide_notes", "unhide_notes"):
+            self.assertNotIn(".read_text(", body(name).replace("held.read_bytes", ""))
+            self.assertNotIn("NOTES_FILE).read", body(name))
 
     def test_a_run_in_herdr_is_resumed_in_a_new_tab(self):
         self.use_herdr(workspaces=[("w2", "別のプロジェクト")])
@@ -7662,6 +8145,21 @@ class TaskTest(unittest.TestCase):
         self.assertIn("- hello.txt", fixes[0]["prompt"])
         self.assertIn("MODE:first", fixes[0]["prompt"])  # the task's Goal, so both features are kept
 
+    def test_the_conflict_fix_goes_to_the_fallback_when_the_cards_agent_is_logged_out(self):
+        self.queue_on()
+        first, second = self.in_review("first", "second")
+        self.task("merge", second)
+        self.task("merge", first)
+        self.assertIn("merged", self.task())  # second merges: first now conflicts with main
+        bad = self.check_script("loggedout", ["OAuth session expired"], 1)
+        self.write_config(f"[merge]\nqueue = on\n\n[check]\nfake = {bad}\n", fallback="other")
+        self.assertIn("started the conflict fix", self.task())
+        self.fix_ended(first)
+        fixes = [c for c in self.agent_calls() if "You resolve the merge conflicts" in c["prompt"]]
+        self.assertEqual([c["argv0"] for c in fixes], [["--other"]])
+        self.assertTrue(any(c.startswith("<!-- task-hub agent -->") for c in self.comments(first)))
+        self.assertIn(f"Resolved the conflicts of task/{first} with origin/main", self.comments(first)[-1])
+
     def test_a_conflict_the_agent_cannot_resolve_blocks_the_card_and_nothing_merges(self):
         self.queue_on()
         first, second = self.in_review("first", "second FIX=giveup")
@@ -7924,6 +8422,33 @@ class TaskTest(unittest.TestCase):
         self.assertEqual(task.test_names(log), ["test_app.AppTest.test_old", "test_app.AppTest.test_new",
                                                 "tests/test_web.py::test_login", "parser::tests::reads_events",
                                                 "TestQueue/second", "test_app.AppTest.test_noted"])
+
+    def rerun_tests_with(self, log, **flags):
+        self.queue_on()
+        tid, = self.in_review("first")
+        self.failing_check(tid)
+        db = self.gh()
+        db["job_logs"] = {"1": log}
+        db.update(flags)
+        self.save_db(db)
+        self.task("merge", tid)
+        self.assertIn("running the failed jobs again once", self.task())
+        rerun, = [e for e in self.events_of(tid) if e["event"] == "ci-rerun"]
+        return rerun, self.gh()
+
+    def test_failed_test_names_are_read_from_a_log_with_escape_sequences(self):
+        rerun, db = self.rerun_tests_with("\x1b[31mFAIL: test_a (test_app.AppTest.test_a)\x1b[0m\n")
+        self.assertEqual(rerun["tests"], ["test_app.AppTest.test_a"])
+        self.assertEqual(len(db["reruns"]), 1)
+
+    def test_failed_test_names_are_read_with_a_gh_that_does_not_know_the_escape_flag(self):
+        rerun, db = self.rerun_tests_with("FAIL: test_a (test_app.AppTest.test_a)\n", gh_old=True)
+        self.assertEqual(rerun["tests"], ["test_app.AppTest.test_a"])
+
+    def test_the_rerun_goes_on_without_names_when_the_log_cannot_be_read(self):
+        rerun, db = self.rerun_tests_with("x\n", gh_old=True)  # no flag known and a log with no test
+        self.assertNotIn("tests", rerun)  # emit() leaves out empty fields
+        self.assertEqual(len(db["reruns"]), 1)
 
     def test_a_check_that_fails_again_on_the_same_commit_blocks_with_the_second_run(self):
         self.queue_on()
@@ -10180,6 +10705,73 @@ class TaskTest(unittest.TestCase):
         self.assertGreater(self.gh().get("issue_view_calls", 0), before)  # the run's own reads, nothing more is asked
         self.write_config(readiness="sometimes")
         self.assertIn("[runner] readiness must be off, warn or require", self.task(code=1))
+
+    def test_a_readiness_line_in_the_goal_gates_that_card_when_the_config_is_off(self):
+        self.write_config()
+        gated, plain = self.new("ok READY=go", "gated"), self.new("ok", "plain")
+        self.add_goal_line(gated, "- Readiness: **require**")
+        for t in (gated, plain):
+            self.move(t, "Ready")
+        out = self.task()
+        self.assertEqual(self.wait(plain), "In review")
+        self.assertEqual(self.status(gated), "Ready")
+        self.assertIn(f"readiness: its Goal was never checked (`task check {gated}`)", out)
+        listed = self.task("list")
+        self.assertIn("waits_for,readiness}", listed)  # the column, though [runner] readiness is off
+        self.task("check", gated)
+        self.task()
+        self.assertEqual(self.wait(gated), "In review")
+
+    def test_a_readiness_off_line_does_not_loosen_require(self):
+        self.write_config(readiness="require")
+        loose, plain, held = self.new("ok", "loose"), self.new("ok", "plain"), self.new("ok READY=go", "held")
+        self.add_goal_line(loose, "Readiness: off")  # only tightens: anyone who can edit the Issue could write it
+        self.add_goal_line(held, "Readiness: warn")
+        for t in (loose, plain, held):
+            self.move(t, "Ready")
+        self.task()
+        for t in (loose, plain, held):
+            self.assertEqual(self.status(t), "Ready")
+        self.task("check", held)
+        self.task()
+        self.assertEqual(self.wait(held), "In review")
+
+    def test_settings_in_fenced_code_are_left_out_as_commonmark_reads_fences(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("th", BIN.parent / "task_hub.py")
+        th = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(th)
+        read = lambda body: th.goal_setting(body, "readiness", ("off", "warn", "require"))
+        self.assertEqual(read("```x``` is inline code\nReadiness: require"), "require")
+        self.assertEqual(read("````md\n```\nReadiness: off\n```\n````\nReadiness: require"), "require")
+        self.assertEqual(read("~~~\nReadiness: require\n~~~\nok"), "")
+        self.assertEqual(read("```\nnever closed\nReadiness: require"), "")  # code to the end
+        self.assertEqual(read("    ```\nReadiness: require"), "require")  # indented 4: no fence
+        self.assertEqual(read("- a\n  ```\n  Readiness: off\n  ```\nReadiness: warn"), "warn")
+
+    def test_a_readiness_line_with_a_full_width_colon_counts_and_one_in_a_code_block_does_not(self):
+        self.write_config()
+        wide, fenced = self.new("ok", "wide"), self.new("ok", "fenced")
+        self.add_goal_line(wide, "Readiness：require")
+        self.add_goal_line(fenced, "```\nReadiness: require\n```")
+        for t in (wide, fenced):
+            self.move(t, "Ready")
+        self.task()
+        self.assertEqual(self.wait(fenced), "In review")
+        self.assertEqual(self.status(wide), "Ready")
+
+    def test_a_readiness_line_keeps_autopilot_from_moving_that_card_without_a_go(self):
+        self.write_config("[autopilot]\nrepos = jyoka/app\n[merge]\nqueue = on\n", reviewer=True)
+        gated = self.new("ok READY=go", "gated")  # [runner] readiness is off: only its own line holds it
+        self.add_goal_line(gated, "Readiness: require")
+        self.task()
+        self.task()
+        self.assertEqual(self.status(gated), "Backlog")
+        self.assertEqual(self.autopilot_events(gated), [])
+        self.task("check", gated)
+        self.task()
+        self.assertEqual(self.wait(gated), "In review")
+        self.assertEqual(self.autopilot_events(gated)[0], "ready")
 
 
 class ArchitectureBriefTest(unittest.TestCase):

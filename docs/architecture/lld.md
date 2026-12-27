@@ -32,12 +32,12 @@ flowchart TB
     sharing["sharing<br/>share_config、share_body、share_column、TeamGitHub(つなぎ手)、to_team、add_closes、share_pr"]
     sync["sync<br/>sync: 片付け、止まった実行、マージ、開始、アーカイブ<br/>delete_merged_branch、repo_setting_lines"]
     readiness["readiness<br/>cmd_check、readiness_check、goldfish、at_once、ReadinessResult、readiness_gate、<br/>set_readiness、latest_readiness、goal_hash"]
-    runone["one run<br/>cmd_run、run_task、run_worker、review_loop、run_review、review_scope、light_scope、review_by、combine_reviews、<br/>run_replan、finish、set_review、upsert_pr"]
-    start["starting a run<br/>launch、start_run、ensure_worktree、copy_env_files、write_rules、goal_budget、run_setup、check_balance、human_comments、build_prompt、<br/>run_agent_process、Watchdog、as_agent、git_shared、shared_read、shared_write、Steps、agent_usage、over_budget"]
+    runone["one run<br/>cmd_run、run_task、run_worker、review_loop、run_review、review_scope、light_scope、review_by、combine_reviews、<br/>run_replan、finish、stage_all、set_review、upsert_pr"]
+    start["starting a run<br/>launch、start_run、ensure_clone、ensure_worktree、copy_env_files、write_rules、goal_budget、run_setup、check_balance、human_comments、build_prompt、<br/>run_agent_process、Watchdog、as_agent、git_shared、shared_read、shared_write、Steps、agent_usage、over_budget"]
     herdr["herdr<br/>task_workspace、close_herdr、herdr_json"]
     runstate["run state<br/>load_run、save_run、write_atomic、alive、check_slow、record_run、<br/>resumable、relaunch、stop_left_agent、<br/>usage_limit、limit_stop、limit_resumed、limit_relaunch、agent_limits"]
     boardl["board<br/>gh、graphql、board、tasks、fetch_items、shared_items、set_status、<br/>set_text、move_to_top、archive_overflow、emit、notify、comment、issue"]
-    config["config<br/>config、board_config、parallel、agent_command、check_ready、sandbox_mode、check_sandbox"]
+    config["config<br/>config、board_config、parallel、agent_command、check_ready、fallback_agents、ready_agent、tell_fallback、sandbox_mode、check_sandbox"]
     output["output(TOON)<br/>out、table、fail、q"]
     updates["updates<br/>UpdateCheck、cmd_update"]
     triggers["triggers<br/>check_triggers、trigger_config、parse_schedule、due_period、*_occurrences"]
@@ -232,7 +232,7 @@ flowchart LR
 | `task review <id> --no-write --ref <commit> [--base] [--mode] [--report-file] [--goal-file] [--instructions-file] [--sent-file] [--setup]` | `get`、`issue`、`ensure_clone`、`trial_setup`(`--setup`。`copy_env_files`、`setup_command`)、`review_by`(`build_review_prompt`、`review_result`、goldfish なら `combine_reviews`)、`snapshot`、`restore` | 読むだけ | worktrees(`<id>-review-trial`。終われば消す)、logs(`<id>-review-trial.log`)、review-trials |
 | `task start <id>` | `get`、`set_status(Ready)`、`sync` | 読む、Status | runs、events |
 | `task comment <id> ("text" \| --file \| -)` | `comment_text`(引数、`--file` か `-` の標準入力。UTF-8、BOM 付きの UTF-16。空と `<!-- task-hub` で始まる文は何も書かずにエラー)、`get`、`human_comment`(`DATA/human-comment-<id>-<pid>.md` から `gh issue comment --body-file`) | 読む、Issue にコメント(人として。印なし) | なし |
-| `task send-back <id> ("text" \| --file \| -)` | `comment_text`、`get`(`StatusLifecycle.sendable_back` でなければ、または実行が生きていれば、何も書かずにエラー)、`parallel`、`human_comment`、キューにあれば `queue_drop`、`set_status(Ready)`、`sync(started_here=True)`(4.11) | 読む、Issue にコメント、Status、開始 | merge-queue(キューにあったとき)、runs、events |
+| `task send-back <id> ("text" \| --file \| - \| --choice <n> ["note"])` | `comment_text`、`get`(`StatusLifecycle.sendable_back` でなければ、または実行が生きていれば、何も書かずにエラー。`--choice` は Blocked で、`asked` が選択肢のある質問を返し、番号がその範囲にあるときだけ。答えは `answer_text`)、`parallel`、`human_comment`、キューにあれば `queue_drop`、`set_status(Ready)`、`sync(started_here=True)`(4.11) | 読む、Issue にコメント、Status、開始 | merge-queue(キューにあったとき)、runs、events |
 | `task new` | `cmd_new`、`create_task` | Issue、カード、欄、Blocked by | events、asked |
 | `task intake` | `intake_config`、`intake_stream`(ntfy の購読)、`parse_intake`、`intake_message`、`create_task`。ボタンの文(`task-hub ` で始まる)は `action_message`(`action_token` で確かめ、`pr_view`、`queue_entry`、`enqueue` か `gh pr close` と `set_status(Blocked)`) | 文ごとに Issue、カード、欄(Backlog)。ボタンごとにボードを読む、`gh pr view`、Merge は `cmd_merge` と同じ、Reject は PR を閉じる、Issue のコメント、Status | intake、intake-actions、merge-queue、events |
 | `task merge [<id>] [--cancel]` | `merge_config`、`get`、`enqueue`(`queue_entry`。PR がなければ `find_pr`)、`change_queue`、`set_status(wait for merge)`(列があるとき。Blocked からは列がなければ In review) | 読む、Status | merge-queue、events |
@@ -243,7 +243,7 @@ flowchart LR
 | `task events`、`task stats` | `events_named`、`cmd_stats`、`flaky_lines` | なし | なし |
 | `task digest` | `digest_report`(`digest_groups`、`digest_item`、`run_totals`)、`board_url` | なし(ボードの URL は board-meta から) | なし |
 | `task update` | `cmd_update`、`restart_watch`、`copy_kiro`、`kiro_extension`。かんたんセットアップで入れた clone は `update_by_installer`(新しい版のインストーラを動かし、拡張もそのインストーラが入れる。最新の版なら `kiro_extension` だけ) | なし(origin のタグを読む)。拡張が古い IDE があるときだけ `gh release download` | LIB を新しい版に、Kiro のフックとワークフローのコピー、IDE のボードの拡張 |
-| `task _kiro-extension` | `cmd_kiro_extension`、`kiro_extension`(内部用。`kiro/install.sh` と `windows/install.ps1` の 9 の段階が呼ぶ) | 同上 | IDE のボードの拡張(この clone の版) |
+| `task _kiro-extension [--install-missing]` | `cmd_kiro_extension`、`kiro_extension_run`、`kiro_extension`(内部用。`--install-missing` は、かんたんセットアップの `kiro/install.sh` と `windows/install.ps1` の 9 の段階が付ける。`task update` は付けない) | 同上 | IDE のボードの拡張(この clone の版) |
 | `task feedback` | `cmd_feedback`、`open_in_browser` | なし(ブラウザで Issue の画面を開くだけ) | なし |
 | `task _run <id>` | `cmd_run` | 3.3 の図 | runs、logs、metrics、events |
 | `task _fix <id> <base>` | `cmd_fix`、`fix_conflicts`、`build_fix_prompt`(`launch_fix` が起動) | `issue`(Goal)、git push、Issue にコメント、Blocked のときだけ Status | runs、logs、events |
@@ -319,7 +319,7 @@ sequenceDiagram
     participant G as git
     participant GH as GitHub
     participant H as herdr
-    L->>L: check_sandbox([sandbox])、check_ready(エージェントの準備)
+    L->>L: check_sandbox([sandbox])、ready_agent(カードのエージェントの check_ready。失敗したら [runner] fallback を順に。<br/>t["agent"] を通ったものにする)、reviewer と replanner の check_ready
     L->>G: ensure_clone、ensure_worktree(task/<id>。残った snap があれば restore で戻す)
     L->>L: copy_env_files([env])
     L->>GH: issue(本文、ラベル、前回のレポート)
@@ -327,6 +327,7 @@ sequenceDiagram
     L->>L: goal_budget(Goal の Budget → budget、paid_api。paid api の [balance] がなければ開始の失敗)
     L->>GH: human_comments(再実行のときだけ。REST)
     L->>L: build_prompt → prompts/<id>.md、prompts/<id>-comments.md
+    L->>GH: tell_fallback(代わりで始めたときだけ。Issue に AGENT_MARK のコメント、出来事 agent fallback)
     Note over L,H: ここから start_run(relaunch も同じ)
     L->>H: task_workspace(タブを開く)
     L->>L: save_run(記録を先に)
@@ -387,12 +388,46 @@ flowchart TB
 | `retry` | 差し戻しのプロンプト(`prompts/<id>-retry.md`)で、エージェントを再開のコマンドで起動。`review_attempt` はその差し戻しの番号。そのあと次のレビュー |
 | `finishing` | `prompts/<id>-finish.json`(`review_loop` の結果とエージェントの終了コード)で `finish` をもう一度。commit、push、PR は同じ結果になる。Issue の最後のレポートが「Resumed once」の行のほかは同じ本文なら、コメントを書かない |
 
+再開のエージェントのプロンプトの終わりには、エージェント自身の作業メモ(worktree の `.task-notes.md`、`NOTES_FILE`)の中身が
+「# Your notes from before」として入ります(`read_notes`、`notes_section`)。`worker/PROMPT.md` が、方針を決めたとき、まとまった
+変更を終えたとき、長いテストの前に、全体を書き直すよう頼みます。メモは `git info/exclude`(`NEVER_COMMIT`)に入り、コミットも
+PR も Issue も通知も通りません。レポートと同じ `agent_file`(`[sandbox] mode = user` ではエージェントのユーザーとして読む)で
+読み、制御文字を落とし、`NOTES_LIMIT`(6000 文字)で切ります(切ったら `(cut at 6000 characters)`)。ない、空、読めないときは
+節を足さず、再開は今までどおり進みます。`runs/<id>.json` の項目と `MAX_RESUMES` は変わりません。
+- reviewer には見せません。`run_review` の `launch` が起動の前に `hide_notes` で `prompts/<id>-notes.md` へバイトのまま移し、
+  終わったら(`finally`)`unhide_notes` で戻します。レビューの途中で実行が止まっても、次の `task _run` が最初に戻します。
+- レポートがある実行が `finish` を終えたあと、`task _run` がメモを消します。レポートなしで終わった実行(2 回目に落ちた
+  Blocked など)のメモは残り、人が始め直した実行の最初の起動(`run_worker` の `agent` の段階)が、同じ節で渡します。
+  再開(`run_resumed_worker`)は、そのときのメモを読み直します。
+- kiro の `--resume` は使いません。kiro-cli 3.14.0 の `--resume` は「そのフォルダーの最新の会話」で、同じ worktree で動く
+  reviewer の会話が最新になりうるため、実装した AI の会話とは限りません(`--resume-id` なら指せますが、task-hub が kiro の
+  会話の ID を知る手段がまだありません)。別のカードにするかは人が決めます。
+
 再開した実行の Issue のレポート(`finish`、`report_comment`)には、`Resumed once at <段階>: <理由>.` の 1 行が入ります
 (`resumed_line`)。`finishing` で止まったときに、レポートがもう Issue にあれば書き直さないので、その行は入りません
 (出来事 `resumed` とログには残ります)。
 
 その場の再開の前に、kill されたエージェントのグループに残ったもの(エージェントが始めたテストやサブエージェント)を
 SIGKILL で止めます。止まらなければ再開しません。
+
+#### macOS の Unicode の名前(`ensure_clone`、`stage_all`)
+
+macOS のファイルシステム(APFS)は、同じ名前の NFC(濁点つきの 1 文字)と NFD(文字と濁点の 2 つ)を 1 つのファイルとして
+扱います。ディスク上の名前は作ったときの形のままです。macOS の git は `git clone` のときに `core.precomposeunicode=true` を
+設定し、ディスク上の名前を NFC として読みます。すると、リポジトリが NFD の名前で追跡しているファイルが、追跡していない
+NFC の名前のファイルに見え、`git add -A` が同じ中身をもう 1 つの名前で足します。
+
+- `ensure_clone` は、macOS で clone の `core.precomposeunicode` が `false` でなければ `false` にします。clone を作るたびではなく
+  呼ぶたびに見るので、前からある clone も次の実行で直ります(`task update` での移行は要りません)。worktree は clone の設定を
+  共有するので、エージェント自身の `git status` にも重複は見えません。
+- worktree の `add -A` はすべて `stage_all` を通します。macOS では、足した後に、HEAD になく今度足された非 ASCII の名前のうち、
+  index にすでにある名前と NFC にすると同じになるものを index から外します(`update-index --force-remove`。名前はどちらも
+  `-c core.precomposeunicode=false` で、index の形のまま読み書きする)。設定が `false` でも、エージェントが NFD の名前の
+  ファイルを消して NFC の名前で作り直すと、ディスクの名前が NFC になって同じことが起きるためです。追跡している名前の
+  ほうが同じファイルを指すので、中身の変更はそちらに入ります。外したときは、`finish` がログに
+  `== left out <名前>: ...` を 1 行出します。止めて Blocked にはしません。人が直すのも同じ `rm --cached` になるためです。
+- Linux と Windows では何もしません(設定も書かず、`stage_all` は `add -A` だけ)。NFC と NFD の名前は別のファイルなので、
+  両方を足すのが正しいことがあります。
 
 #### 利用の上限(`usage_limit`、`limit_stop`、`limit_relaunch`)
 
@@ -700,6 +735,12 @@ stateDiagram-v2
 - `autopilot_off` は `tasks()` が Issue の本文(ITEMS_QUERY ですでに読んでいる)から `AUTOPILOT_OFF`(行全体が
   `autopilot: off`。大文字と小文字、前後の空白、箇条書きの印、`*`、`_`、`` ` ``、終わりの `.` を問わない)で求めます。
   実行の記録には保存しません
+- 同じ書き方の `Review:`・`Readiness:` の行は、`goal_setting`(`GOAL_SETTING` に名前と値の候補を入れた正規表現)で
+  読みます。全角のコロンも読み、コードブロック(` ``` `、`~~~`)の中の行は読みません。`tasks()` がカードの
+  `review_mode`・`readiness_mode` に入れ(値の候補にない値は空、つまり行がないのと同じ)、`readiness_gate`・`sync` の
+  warn・`list_lines` の列は `card_readiness`(カードの値と `[runner] readiness` の厳しいほう。`off` < `warn` < `require`)で
+  判定します。レビューの段は、その時点の Issue の本文から `Review:` を読み、なければ `review_mode()` です。
+  `task review --no-write` は `--mode`、カードの値、`review_mode()` の順です。どれも実行の記録とキャッシュには保存しません
 
 ### 4.10 Ready の前の確かめ(`task check`、`readiness_gate`)
 
@@ -772,6 +813,11 @@ sequenceDiagram
     Note over S,GH: 実行の終わりに upsert_pr が開いている同じ PR を gh pr edit で更新する
 ```
 
+- `--choice <番号>`(Blocked の質問に選択肢があるとき): `comment_text` の文は補足(なくてもよい)。`get` の Status が Blocked で、
+  `asked(id)` が選択肢のある質問を返し、番号が `1..選択肢の数` のときだけ進みます。`asked` は `events.jsonl` の、そのカードの
+  いちばん新しい Status の出来事を見ます(Blocked で digest に `choices` があるとき)。ほかの列に動いた、別の理由で Blocked に
+  なった、新しい質問が出た、のどれでも古い質問は消えます。GitHub は読みません。断るときは何も書きません。
+  コメントは `answer_text` の `Answer: 2. <選択肢>`、`Question: <質問>`、補足の順です(印なし)。そのあとは文のときと同じです
 - 先にコメントを書くので、そのあと(キュー、Status、開始)が失敗しても、コメントは Issue に残ります。もう一度
   `task send-back` するとコメントは 2 つになります
 - キューから出すのは `task merge --cancel` と同じ `queue_drop` です。キューがちょうどその PR を進めている同期と重なる
@@ -783,9 +829,9 @@ sequenceDiagram
 
 | ファイル | 書く者 | 読む者 | 形式 |
 |---|---|---|---|
-| `~/.config/task-hub/config.ini` | 人、インストーラ | すべて | INI(`[board]`、`[runner]`、`[agents]`、`[resume]`(再開のときのエージェントのコマンド。なければ `[agents]`)、`[env]`、`[setup]`、`[balance]`(有料 API の名前ごとの残高の確認のコマンド)、`[check]`、`[ide]`、`[notify]`(`events`、`ntfy`、`ntfy_token`)、`[share]`、`[intake]`(`topic`、`secret`、`repo`)、`[triggers]`、`[autopilot]`(`repos`)、`[sandbox]`、`[digest]`(`at`))。`[share]` は `task share` の共有先ごとのチームの Project、`<repo>.title`、`<repo>.field.<欄>`、`status.<列>`、`<repo>.status.<列>`([usage.md](../usage.md#チームのボードに出すtask-share))。`[runner] parallel` は同時に動かすタスクの数(既定 5、1 未満や数でない値は `sync` の前に `fail`)。`[runner] limit_resume` は利用の上限で止まった実行を時刻のあとに再開するか(`on` が既定、`off`。ほかの値は `sync` の前に `fail`)。`[runner] reviewer` と `replanner` は `helper_agent` が読む(`off` か空はなし、`agent` はカードのエージェント、ほかはその名前)。`reviewer` だけは省略すると `DEFAULT_REVIEWER`(`agent`)で、自動レビューが既定で入る。`config()` の既定の値には入れず、省略と空を分ける |
+| `~/.config/task-hub/config.ini` | 人、インストーラ | すべて | INI(`[board]`、`[runner]`、`[agents]`、`[resume]`(再開のときのエージェントのコマンド。なければ `[agents]`)、`[env]`、`[setup]`、`[balance]`(有料 API の名前ごとの残高の確認のコマンド)、`[check]`、`[ide]`、`[notify]`(`events`、`ntfy`、`ntfy_token`)、`[share]`、`[intake]`(`topic`、`secret`、`repo`)、`[triggers]`、`[autopilot]`(`repos`)、`[sandbox]`、`[digest]`(`at`))。`[share]` は `task share` の共有先ごとのチームの Project、`<repo>.title`、`<repo>.field.<欄>`、`status.<列>`、`<repo>.status.<列>`([usage.md](../usage.md#チームのボードに出すtask-share))。`[runner] parallel` は同時に動かすタスクの数(既定 5、1 未満や数でない値は `sync` の前に `fail`)。`[runner] fallback` は、カードのエージェントの `[check]` が失敗したときに順に試すエージェント(`fallback_agents`。`[agents]` にない名前は開始の失敗)。代わりで始めた実行は、実行の記録の `agent` だけが代わりになり、カードの Agent 欄は変えない。`[runner] limit_resume` は利用の上限で止まった実行を時刻のあとに再開するか(`on` が既定、`off`。ほかの値は `sync` の前に `fail`)。`[runner] reviewer` と `replanner` は `helper_agent` が読む(`off` か空はなし、`agent` はカードのエージェント、ほかはその名前)。`reviewer` だけは省略すると `DEFAULT_REVIEWER`(`agent`)で、自動レビューが既定で入る。`config()` の既定の値には入れず、省略と空を分ける |
 | `bin/__pycache__/task_hub.cpython-<版>.pyc`(clone の中) | Python の import(`bin/task` が `task_hub.py` を読み込むとき。書けなければ書かない) | Python の import(`task_hub.py` の更新時刻と大きさが同じときだけ使う) | `task_hub.py` のバイトコード。git は無視する(`.gitignore`)。消してもよい(次の `task` が作り直す) |
-| `state/runs/<id>.json` | `launch`、`task _run`(順番に)、`relaunch`(実行が生きていないとき)、`cleanup` が消す | すべて(Kiro の拡張は `worktree`、`base`、`branch`、`log`、`repo` を読む) | JSON(`RUN_KEYS`)。`link` は共有先の Issue、`link_project` は共有時に選んだ Project(古い記録では空)。`agent_pid`、`agent_started`(`started` と同じ形の UTC)、`head`、`snap`、`review_attempt`、`interrupted`、`resumes`(数の文字列)、`resumed`、`resume_stage`、`resumed_at`、`session`、`session_role` は 1 章の表のとおり。`budget` は Goal の `Budget` の予算(`{"tokens": 3000000, "seconds": 7200, "cost": 5.0}` のような辞書。なければ空)、`paid_api` は `paid api:` の名前(空白区切り)、`over_budget` は出来事 `over budget` を出した測るもの(空白区切り)。`limit_until`、`limit_agent`、`limit_waits`、`resume_why` は 1 章の表のとおり。古い記録にない欄は空として読む。task-rs は知らない欄を読み飛ばす(task-rs の `alive` は `resumed_at` を見ないので、再開の直後の数秒は「動いていない」と出る。表示だけ) |
+| `state/runs/<id>.json` | `launch`、`task _run`(順番に)、`relaunch`(実行が生きていないとき)、`cleanup` が消す | すべて(Kiro の拡張は `worktree`、`base`、`branch`、`log`、`repo` を読む) | JSON(`RUN_KEYS`)。`link` は共有先の Issue、`link_project` は共有時に選んだ Project(古い記録では空)。`agent_pid`、`agent_started`(`started` と同じ形の UTC)、`head`、`snap`、`review_attempt`、`interrupted`、`resumes`(数の文字列)、`resumed`、`resume_stage`、`resumed_at`、`session`、`session_role` は 1 章の表のとおり。`budget` は Goal の `Budget` の予算(`{"tokens": 3000000, "seconds": 7200, "cost": 5.0}` のような辞書。なければ空)、`paid_api` は `paid api:` の名前(空白区切り)、`over_budget` は出来事 `over budget` を出した測るもの(空白区切り)。`limit_until`、`limit_agent`、`limit_waits`、`resume_why` は 1 章の表のとおり。`comments_since` は `launch` が人のコメントを読み始めた時刻(`task _run` が始まらなかった開始のあと、次の開始が同じ所から読む)。古い記録にない欄は空として読む。task-rs は知らない欄を読み飛ばす(task-rs の `alive` は `resumed_at` を見ないので、再開の直後の数秒は「動いていない」と出る。表示だけ) |
 | `state/runs/<id>.lock` | `launch_lock`(中身は空。ロックだけに使う)、`cleanup` が消す | `launch_lock` | 空のファイル |
 | `state/limits/<エージェント>.json` | `note_limit`(`limit_stop`、replanner の上限。もっと遅い時刻がすでにあれば書かない) | `agent_limits`(`tasks()`、`task list`、`task`) | JSON `{"until": "2026-10-28T07:42:00+09:00", "said": "<エージェントの言った 1 行>"}`。時刻を過ぎたものは読まないだけで、消さない。task-rs は読まない |
 | `state/runs/<id>.groups/<番号>` | `worker/group-shell`(エージェントのツールのコマンドを始めるとき。コマンドが終わっても残る)。`stop_left_commands` と `cleanup` がフォルダごと消す | `stop_left_commands`(エージェントを起動する前) | テキスト 1 行。ファイルの名前はコマンドのプロセスグループの番号、中身はグループの先頭の開始時刻(`LC_ALL=C ps -o lstart`)。task-rs は読まない(`runs/` の更新時刻を見るだけ) |
@@ -797,7 +843,7 @@ sequenceDiagram
 | `state/events.jsonl` | `emit`(追記) | /chief、Kiro、Pi、mod、`task events`、`task stats`(`flaky_lines` が `ci-rerun` と `ci-rerun-result` を読む)、`task digest` | JSON Lines |
 | `state/metrics.jsonl` | `record_run`(追記) | `task stats`、`task digest`、mod の実績、`slow_threshold`、`budget_limits` | JSON Lines |
 | `state/checks.jsonl` | `cmd_check`(追記) | `task stats`(`checks_line`) | JSON Lines。`{id, title, repo, agent, ref, commit, goal, started, finished, seconds, verdict, blocking, minor, written, usage}`。`usage` は metrics と同じ起動ごとの形。metrics に入れないのは、そこを読むものが実行を数えるため |
-| `state/readiness.json`、`state/readiness.lock` | `note_readiness`(`readiness_gate`、`cmd_check`。lock を持って読み、変えて書く) | `readiness_gate` | `{key, cards: {id: {read, research, verdict, hash}}}`。`key` は `board_config()` |
+| `state/readiness.json`、`state/readiness.lock` | `note_readiness`(`readiness_gate`、`cmd_check`。lock を持って読み、変えて書く) | `readiness_gate`、task-rs の TUI(Details の `readiness`、`rust/src/gate.rs`。読むだけ) | `{key, cards: {id: {read, research, verdict, hash}}}`。`key` は `board_config()`。形を変えたら `rust/` も合わせる |
 | `state/runs/<id>.check.lock` | `cmd_check`(中身は空) | `cmd_check` | 同じカードの `task check` を 1 つにする |
 | `state/logs/<id>-check.log` | `cmd_check` | 人 | テキスト。Goldfish の出力(`Steps`)と段の行 |
 | `state/board-cache.json` | `fetch_items`(開いているカードを読んだとき) | `task list`、Kiro の拡張(Goal のタブ。`items[].content.body`) | `{key, fetched_at, items}` |
@@ -810,7 +856,7 @@ sequenceDiagram
 | `state/intake.json` | `cmd_intake`(文を 1 つ扱う前に) | `cmd_intake`(つなぎ直すとき、起動したとき) | `{since}`。最後に扱った ntfy の文の id(ntfy の `since=` に渡す) |
 | `state/action.key` | `action_key`(初めて要るとき。0600。一時ファイルから `os.link` で置くので、2 つのプロセスが同時に作っても 1 つ) | `action_token`(`task _run` の通知、`task intake`) | 64 文字の 16 進。ボタンのトークンの HMAC-SHA256 の鍵。どこにも送らない |
 | `state/intake-actions.json` | `action_message`(ボタンを実行したあと) | `action_message` | `{used: {トークン: 時刻}}`。実行したトークン(新しい順に `ACTIONS_USED_MAX` 個) |
-| `share/repos/<owner>/<name>` | `ensure_clone`(`[sandbox] mode = user` では専用ユーザー) | worktree の元 | git |
+| `share/repos/<owner>/<name>` | `ensure_clone`(`[sandbox] mode = user` では専用ユーザー) | worktree の元 | git。macOS では `core.precomposeunicode=false`(4.3 の「macOS の Unicode の名前」) |
 | `share/worktrees/<id>` | `ensure_worktree`、エージェント(`[sandbox] mode = user` ではどちらも専用ユーザー。task-hub の読み書きも `shared_read`、`shared_write` でそのユーザーから) | `finish`、`cleanup`、Kiro の拡張(変更のタブ。読むだけの git) | git worktree |
 | `share/worktrees/<id>/.claude/settings.local.json` | `write_rules`(Goal に Rules があるとき) | エージェント(Claude Code) | JSON。`permissions` の `allow` / `ask` / `deny`。`.git/info/exclude` でコミットしない |
 | `share/worktrees/<id>/.task-durable/` | B の実行役(`durable/`、`[agents] durable` のときだけ) | B の実行役、比べる実験(`*.usage.json`) | `<session>.sqlite`(と `-wal`、`-shm`。Pi Durable の会話とタスク)、`<session>.lock`(持ち主の pid。O_EXCL で作り、死んだ持ち主のものは取り直す)、`<session>.groups/<番号>`(動いている bash のコマンドのプロセスグループ。`group-shell` がコマンドの間だけ置き、中身はグループの先頭の開始時刻(`ps` の `lstart`)。次の起動は、先頭がまだその `group-shell`(pid、pgid、開始時刻が同じ)のグループだけを止め、ファイルは全部消す。Pi Durable が SIGKILL で止めたコマンド(timeout、SIGTERM での close)のファイルは残るため)、`<session>.usage.json`(`harness.usage()`)、`.gitignore`(`*`。task-hub はコミットしない)。`cleanup` が worktree と一緒に消す |
@@ -819,9 +865,11 @@ sequenceDiagram
 | `share/prompts/<id>-comments.md` | `launch`(渡す人のコメントがあるときだけ。ないときは消す) | `build_review_prompt`、`build_re_review_prompt` | Markdown(`comments_text`) |
 | `share/prompts/<id>-retry.md` | `review_loop`(差し戻しの前)。`launch` が消す | 再開した `task _run`(`retry` から) | Markdown(差し戻しのプロンプト) |
 | `share/prompts/<id>-review.json` | `review_loop`(差し戻しの前)、`review_retry`(差し戻しのあと)。`launch` が消す | 再開した `task _run`(`review`、`retry` から)の `review_stop` | JSON。`sent`(差し戻した指摘の列)、`sizes`(差し戻しごとに変えた行数)、`tree`(今の差し戻しの前の worktree の tree。`[runner] re_review = delta` のレビューの差分の起点)、`fixes` と `minor`(差し戻した前のレビューの blocking と Known issues。delta のレビューに渡す。古いファイルにない欄は空で、`fixes` が空なら `sent` を渡す) |
+| `share/prompts/<id>-notes.md` | `hide_notes`(reviewer を起動する前に、worktree の `.task-notes.md` をバイトのまま移す)。`unhide_notes`(reviewer が終われば、すべての `task _run` の最初)が戻して消す | `unhide_notes` | エージェントの作業メモ(Markdown)。worktree の `.task-notes.md` は、レポートがある実行の終わりに消す |
 | `share/prompts/<id>-report.md` | `hide_report`(goldfish の視点、light と delta のレビュアーを起動する前に、worktree の `.task-report.md` を移す)。`unhide_report`(視点が終われば、`review`、`finishing` から再開した `task _run`)が worktree に戻して消す。`launch` と、ほかの段から始まる `task _run` も消す | `unhide_report`、`sync`(死んだ実行のレポートを Issue に書くとき) | Markdown(実装エージェントのレポート) |
 | `share/prompts/<id>-finish.json` | `task _run`(`finishing` の前)。`launch` が消す | 再開した `task _run`(`finishing` から) | `{code, review, blocked, verdict}`: エージェントの終了コード、自動レビューの節、レビューの Blocked の理由、Review 欄に入れる最後の判定(レビューがなければ空。古い記録にはない) |
-| `state/install-manifest.json` | Mac: `kiro/install.sh`、`note_install_copy`(フックとワークフローの SHA-256 だけ)。Windows: `windows/install.ps1`、`note_install_copy` | アンインストール、診断、インストーラ自身 | JSON。`python`(`task` が使う Python)、`installed`(インストーラが置いたものだけ。すでにあった git、Python、gh は書かない。`uv-python` は uv にその版がなかったときだけ。`git-credential` はインストーラの gh を git のログインに使う設定をしたときの gh。アンインストールはその gh を指す `credential.<URL>.helper` だけを外す。Mac も同じ)、`sha256`。Windows の `installed` は `git`、`git-path`、`uv`、`uv-python`、`gh`、`git-credential`、`kiro-cli`、`kiro-cli-path`、`task-hub`、`task`(`task.cmd`)、`task-sh`(Git Bash 用)、`user-path`(`*-path` はユーザーの PATH に足した項目)、`config`(作ったときだけ)、`kiro-skill-task`、`kiro-skill-chief`(ジャンクション)、`kiro-steering`、`kiro-hook`、`kiro-workflow`(コピー。`sha256` に中身。フックとワークフローは `task _kiro-copy` が書く Windows の形)、`kiro-settings`(Workflows を有効にした settings.json。消さない)、`watch`(`scheduled-task:task-hub watch` か、スタートアップの `.lnk`)、`slack-triage`(`slack-triage.cmd`)、`slack-triage-autostart`(`scheduled-task:task-hub slack-triage` か `.lnk`) |
+| `state/kiro-extension-seen` | `kiro_extension_run`(Kiro にボードの拡張があるのを見たとき、入れたとき) | `kiro_extension_run --install-missing` | 中身のない印。あれば、拡張のない Kiro に入れ直さない(手で入れて記録のない拡張を、人が外したとき)。アンインストール(Mac、Windows)が消す |
+| `state/install-manifest.json` | Mac: `kiro/install.sh`、`note_install_copy`(フックとワークフローの SHA-256 だけ)。Windows: `windows/install.ps1`、`note_install_copy` | アンインストール、診断、インストーラ自身 | JSON。`python`(`task` が使う Python)、`installed`(インストーラが置いたものだけ。すでにあった git、Python、gh は書かない。`uv-python` は uv にその版がなかったときだけ。`git-credential` はインストーラの gh を git のログインに使う設定をしたときの gh。アンインストールはその gh を指す `credential.<URL>.helper` だけを外す。Mac も同じ)、`sha256`。Windows の `installed` は `git`、`git-path`、`uv`、`uv-python`、`gh`、`git-credential`、`kiro-cli`、`kiro-cli-path`、`task-hub`、`task`(`task.cmd`)、`task-sh`(Git Bash 用)、`user-path`(`*-path` はユーザーの PATH に足した項目)、`config`(作ったときだけ)、`kiro-skill-task`、`kiro-skill-chief`(ジャンクション)、`kiro-steering`、`kiro-hook`、`kiro-workflow`(コピー。`sha256` に中身。フックとワークフローは `task _kiro-copy` が書く Windows の形)、`kiro-settings`(Workflows を有効にした settings.json。消さない)、`kiro-extension`(`<拡張の ID>@<タグ>`。かんたんセットアップが拡張のない Kiro に入れたときだけ。`windows/uninstall.ps1` は、記録があり、拡張がまだ Kiro にあるときだけ `--uninstall-extension` で外す。`windows/doctor.ps1` は拡張の有無と版を言うだけ)、`watch`(`scheduled-task:task-hub watch` か、スタートアップの `.lnk`)、`slack-triage`(`slack-triage.cmd`)、`slack-triage-autostart`(`scheduled-task:task-hub slack-triage` か `.lnk`) |
 | `state/gh-login.ps1`、`state/kiro-login.ps1` | `windows/install.ps1`(ログインが要るとき) | 別の PowerShell の窓(動き出すと自分を消す)。ログインが済むとインストーラが消す | PowerShell(BOM 付き UTF-8) |
 
 `state` は `~/.local/state/task-hub`、`share` は `~/.local/share/task-hub` です。
@@ -854,6 +902,9 @@ GitHub に置く task-hub の印: Issue のコメントの先頭の `<!-- task-h
 `[--flaky-days]` 日(既定 30、`FLAKY_DAYS`)のうちの `ci-rerun` の `tests` を数えます。`id` と `sha` が同じ次の
 `ci-rerun-result`(ファイルの順で、その `ci-rerun` のあと)が `passed` なら `passed_again` にも数えます(Blocked のあと
 `task merge` でまた入れると、同じコミットで 2 回走らせ直すことがあるため)。`metrics.jsonl` に入れないのは、そこを読むものが実行を数えるためです。
+Blocked の digest の `reason` は `## Blocked` の 1 行目だけで、エージェントが選択肢を書いたとき(`choices_of` が読めたとき)は
+`choices`(`["1. ... (recommended)", "2. ..."]`)が入ります。読めない形(番号が飛ぶ、1 つだけ、4 つ以上、長すぎる、ほかの文が混じる)は
+`choices` なしで、Issue と PR には `## Blocked` の全文が残ります。
 空の欄は書きません。`digest` のキーは `DIGEST_KEYS` の順で、中身は [operations.md の「判断用の要点」](../operations.md#判断用の要点digest)。
 `check`(レポートの `### How to check it yourself` の最初の手順)は、その節のないレポートでは入りません。task-rs の TUI
 (`rust/src/tui.rs`)も詳細の欄に出します。
@@ -907,7 +958,7 @@ GitHub に置く task-hub の印: Issue のコメントの先頭の `<!-- task-h
 | 開く | `task show <id> --json` | 要対応のカード(`decidable`: In review、wait for merge、Blocked。段階つきも)の行の `taskHub.card.decide`、または番号。番号は数字だけ。1 枚に 1 つのタブで、開き直すとそのタブを前に出して読み直す |
 | レポートを分ける | `parseReport`(task-gpui の `report.rs` の `parse` と同じ分け方) | `## Blocked`、`## Report` の `### Summary`、`### How to check it yourself`、`### Details`(知らない `###` と `##` も Details へ)、`## Please review` の一番上の項目と `Learning route:`、`## Automated review` の機械が読む 1 行(なければ `Verdict:` の行)、最後の `PR:` の行。コードの囲みの中の見出しは見出しにしない |
 | チェック | globalState の `taskHub.ticks` | `{"<id>": {reported, ticked: [項目の文]}}`。`reported` が今のレポートの `createdAt` と同じものだけを付ける。付けると、そのカードの古いものを置き換える |
-| 操作 | `argsOf`: `merge <id>`、`send-back <id> -`、`comment <id> -` | `applies`: 承認は PR のある In review と Blocked、差し戻しは In review、wait for merge、Blocked、メモはどれでも。承認と差し戻しはモーダルで確かめる。文は標準入力で、差し戻しとメモは空なら動かさない。1 つのタブで同時に 1 つ |
+| 操作 | `argsOf`: `merge <id>`、`send-back <id> -`、`comment <id> -`、`start <id>`(もう一度。ボードの行の始める)、`done <id>`(完了にする。ボードの行の取り消す) | `applies`: 承認は PR のある In review と Blocked、差し戻しは In review、wait for merge、Blocked、メモはどれでも、もう一度は Blocked、完了にするは PR のない In review、始めるは Backlog、取り消すは Backlog と Blocked。メモ以外はモーダルで確かめる。`startNote` が `task start` の出力から、始まったか(`status: In progress`)、Ready のまま待っているかを言う。同じカードは確かめている間も動いている間も 1 つだけ。文は標準入力で、差し戻しとメモは空なら動かさない。1 つのタブで同時に 1 つ |
 | 済んだあと | ボードの更新(`--max-age 0`)、`task show --json` | 成功: 結果を出し、文を消し、読み直す。失敗: `task` の出力を出し、文を残し、読み直さない。タブを閉じていたら通知 |
 
 - 画面が読むのは同梱の `decide.js` と `decide.css` だけ(CSP の `script-src` は nonce)。Markdown は `markdown.api.render`
@@ -967,8 +1018,8 @@ GitHub に置く task-hub の印: Issue のコメントの先頭の `<!-- task-h
 | つないだタスクの写し(4.6): `TEAM_CARD_QUERY`、列が変わるときだけ `item-edit`、`gh issue edit`、`gh issue comment`、`gh issue close` | GraphQL、gh | Status の変化 1 回につき GraphQL 1 + mutation 0〜1。開始ごとに `issue edit` 1、task-hub のコメントごとに 1、閉じるとき 1 | つないだタスクの Status が変わるとき、開始、コメント、閉じるときだけ。つなぎ先は読み直さない。つないでいないタスクと、動かないタスクの毎分の同期では呼ばない |
 | `task list`(Kiro の拡張) | 子プロセス(`src/task.ts` の `execTask`)。Mac は `~/.local/bin/task`、Windows は `~\.local\bin\task.cmd` を `cmd.exe` で(Node は .cmd をシェルなしで動かせない。引数は `list` と `--max-age 0` だけ) | `task list` と同じ | 1 分ごと、更新ボタン |
 | `task show <id> --json`(Kiro の拡張の判断の画面) | 同じ子プロセス。60 秒で止める | `task show` と同じ(`issue()` の `gh issue view` 1 回とボードの読み) | 人が判断の画面を開いたとき、「読み直す」、操作が済んだあと |
-| `task merge <id>`、`task send-back <id> -`、`task comment <id> -`(Kiro の拡張の判断の画面) | 同じ子プロセス。文は標準入力。5 分で止める | それぞれのコマンドと同じ。済んだらボードの読み直し(`task list --max-age 0`)と `task show --json` を 1 回ずつ | 人がボタンを押して確かめたときだけ |
-| ボードの拡張の更新(`kiro_extension`): IDE の CLI の `--list-extensions --show-versions`、古ければ `gh release download <tag> -p task-hub-board-<版>.vsix` と `--install-extension <vsix> --force` | 子プロセス(`ide_clis` が PATH の `kiro`、`code` と、Mac のアプリの中、Windows の `%LOCALAPPDATA%\Programs` から IDE ごとに 1 つ)。1 回 120 秒で止める | GitHub はリリースのファイルの読み 1 回(gh。拡張が古い IDE があるときだけ)。API の点数は使わない | `task update`、インストーラの 9 の段階 |
+| `task merge <id>`、`task send-back <id> -`、`task comment <id> -`、`task start <id>`、`task done <id>`(Kiro の拡張の判断の画面とボードの行) | 同じ子プロセス。文は標準入力。5 分で止める | それぞれのコマンドと同じ。済んだらボードの読み直し(`task list --max-age 0`)と `task show --json` を 1 回ずつ | 人がボタンを押して確かめたときだけ |
+| ボードの拡張の更新と、かんたんセットアップでの追加(`kiro_extension_run`): IDE の CLI の `--list-extensions --show-versions`、古ければ(`--install-missing` では、記録がなく拡張のない Kiro も) `gh release download <tag> -p task-hub-board-<版>.vsix` と `--install-extension <vsix> --force` | 子プロセス(`ide_clis` が PATH の `kiro`、`code` と、Mac のアプリの中、Windows の `%LOCALAPPDATA%\Programs` から IDE ごとに 1 つ)。1 回 120 秒で止める | GitHub はリリースのファイルの読み 1 回(gh。拡張が古い IDE があるときだけ)。API の点数は使わない | `task update`、インストーラの 9 の段階 |
 | `git merge-base`、`diff`、`ls-files`、`cat-file` など(読むだけ) | git(Kiro の拡張。`src/inspect.ts` の `READ_ONLY` だけ、index の写しで) | - | 人が変更のタブを開いたとき |
 | エージェントの CLI(`[agents]` のコマンド) | 子プロセス(自分のプロセスグループ。stdout と stderr を 1 行ずつ読む) | エージェント側の課金 | 実行ごと(agent、retry、reviewer、replanner)。`[runner] review_mode = goldfish` ではレビューごとに視点の数(既定 2 体、順に)。差し戻しの後の `re_review = delta` のレビューは、どちらでも 1 体。文書だけの PR の `light_review = docs` のレビューも、どちらでも 1 体。`task check` ごとに Goldfish 5 体(批評の 3 体は同時に) |
 | `task check` の書き込み: `gh issue comment`、`gh project item-edit`(Readiness 欄。blocked は `--clear`)、欄がなければ `gh project field-create` を 1 回 | gh(GraphQL) | 判定ごとに 2〜3 | `task check` だけ(`--no-write` は 0) |
@@ -997,6 +1048,10 @@ GraphQL は 1 時間 5000 ポイント、REST は 1 時間 5000 回です(アカ
   読み、zip を取ってきて展開する(2 回とファイル)
 - 落ちたときだけ呼ぶ。チェックが通った PR では読まない。走らせ直すときに、落ちたジョブごとに 1 回だけ読む
   (走らせ直しが断られて Blocked にするとき、2 回目に落ちたときは読まない)
+
+ログには色などの制御文字が入ることがあり、gh 2.101 は `--allow-escape-sequences` なしだと終了コード 1 で読ませません。
+そのため `failed_tests` は `gh api --allow-escape-sequences` で読み(制御文字は `test_names` が消す)、このフラグを知らない
+古い gh(エラーにフラグの名前が出る)では、フラグなしで呼び直します。
 
 ログはテストの出力の形に頼ります(`FAILED_TEST`。形は [usage.md](../usage.md#ときどき落ちるテストtask-stats-の-flaky_tests))。
 読めないときも、走らせ直しは変えません。
@@ -1063,12 +1118,44 @@ GraphQL は 1 時間 5000 ポイント、REST は 1 時間 5000 回です(アカ
 使った量はこの出力からは読まず、今までどおり `agent_usage` が手元の記録から読みます(kiro の stream-json の実行も、
 v2 のセッションのファイルに残ることを 2.28.0 で確かめた)。
 
+### 返事のない呼び出しの時間制限(`NET_SECONDS`)
+
+GitHub と話す呼び出しは `run(..., timeout=)` で時間を区切ります。スリープと復帰のあとで接続が消えると、`gh` は返事を
+待ち続け、`task watch` は生きたまま止まって、launchd も再起動しないためです。`run()` 全体には付けません(`[setup]`、
+エージェント、レビュアーは長くかかってよい)。
+
+- 秒数は `NET_SECONDS`(既定 120。テストは `TASK_NET_SECONDS` で短くする)。CI のログの取得や大きな push のような
+  長い正常な呼び出しを切らず、止まった watch が 1 回の確認で戻ってくる長さにした。`git clone` だけは 5 倍(`git_wait`)
+- 時間切れは、子と、その子が起こしたプロセスをまとめて止め(`kill_call`。`start_new_session` の組、Windows は子だけ)、
+  出力の管を閉じ、`NetTimeout`(`RuntimeError`)を出します。孫が出力を開いたままでも待ちません
+- エラーの文は `gh api repos/<repo>/pulls timed out after 120s` の形です。呼び出しの名前(プログラムとサブコマンド、
+  `gh api` は `?` の前まで)と秒数だけで、`-f` や `-F` の値、トークン、本文は出ません(`call_name`)
+- `watch` は `RuntimeError` として受け、1 行の `error: ...` を出して次の回に進みます
+- 書き込みは済んでいるかもしれないので、すぐにやり直しません。`gh()` の `finally` は時間切れでも `board-cache.stale` を
+  書くので、次の回はボードを読み直します。開始の中の時間切れ(`NetTimeout`)はカードを Blocked にしません。
+  Status が動いていても、2 分の猶予(`alive`)のあとは、いつもの止まった実行の扱いになります。ただし `task _run` が
+  始まらなかった記録(`never_ran`: 段階が `preparing`、`pid` が空、まだ再開していない)は、エージェントが動いていないので、
+  始め直しても 1 回の再開(`MAX_RESUMES`)に数えません。Status が動かなかったときは次の回にもう一度 `launch` します。
+  そのとき人のコメントは、止まった開始が読み始めた所(`comments_since`)から読むので、答えが落ちません
+
+| 時間制限を付けた | 付けない | 理由 |
+|---|---|---|
+| `gh()` を通るすべて(`gh_json`、`graphql`、Issue、PR、Project の読み書き) | | 同期、マージキュー、トリガーの GitHub はここを通る |
+| `gh pr checks`、`gh run rerun`、ジョブのログの取得(`pr_checks`、`merge_rerun`、`failed_tests`) | | `run(GH, ...)` で直接動かす。ログの取得は時間切れなら名前なしで進む |
+| `git_shared` の `fetch`、`push`、`ls-remote`、`pull`、`ensure_clone` と `revert` の `push` | | 同期とマージキューから動く |
+| `git clone`(5 倍) | | 初めての大きなリポジトリで長くかかってよい |
+| | ローカルの `git`(`status`、`add`、`commit`、`merge`、`worktree` など) | ネットワークを使わない |
+| | `[setup]`、エージェント、reviewer、replanner、Goldfish、`[balance]`(60 秒の制限が別にある) | 長くかかってよい。固まりは Watchdog が見る |
+| | `task update` の `ls-remote`、`fetch`、`gh release download` | 時間制限が別にある |
+
 ## 8. 失敗の扱い
 
 | 失敗 | 扱い |
 |---|---|
 | GitHub の失敗(同期の中) | その回の `github_errors` に出し、次の回にまた試す。watch は止めない |
+| GitHub の呼び出しが `NET_SECONDS` 返事をしない | 子を止めて `NetTimeout`(`RuntimeError`)にする。同期の中なら上の行と同じ。開始の中ならカードを Blocked にしない。書き込みはすぐやり直さない(上の「時間制限」) |
 | GitHub の失敗(実行の終わり) | レポートを worktree に残し、次の同期が止まった実行として Blocked にする(段階が空なので再開しない) |
+| `## Blocked` の選択肢が読めない | `choices_of` は例外を出さず、選択肢なしにする。`finish` が実行のログに 1 行書き、カードは今までの Blocked になる。文は Issue と PR に残り、人は文で答える |
 | 開始の失敗 | カードを Blocked にし、理由をコメントする。herdr のペインが 2 回とも実行を始めなかったときは「the run did not start in herdr ...」。`[sandbox]` が使えない、Goal の Rules に知らない語がある、Goal の Budget に読めない行(`paid api` か `有料 API` を含む行、数字と単位を含む行、`Budget` か `予算` で始まる見出し、Budget の外の `paid api:` の行を含む)がある、`paid api:` の `[balance]` がない、もここ(エージェントは起動しない) |
 | 残高が足りない(`[balance]` が 0 以外、60 秒で終わらない) | エージェントを起動せずに Blocked(`blocked_by: balance`)。理由はコマンドの出力の最後の行。replanner は動かさない |
 | 予算の確認の失敗(`over_budget` の例外) | ログに 1 行出して無視する(実行を止めない) |
@@ -1161,12 +1248,34 @@ v2 のセッションのファイルに残ることを 2.28.0 で確かめた)�
     印のない Issue のコメントになり、次の実行のプロンプトに入る。`task comment` はほかを何も変えない。`task send-back` は
     In review、wait for merge、Blocked のカードだけを Ready に戻し、同じ PR を更新する(新しい PR を作らない)。キューにある PR は
     先にキューから出す。ほかの列と空の文は、何も書かずに断る
-27. Kiro の拡張が動かす `task` は、`list [--max-age 0]`、`show <id> --json`、`merge <id>`、`send-back <id> -`、`comment <id> -`
-    だけ(`<id>` は数字だけ)。コメントの文はいつも標準入力で、引数にもシェルにも入らない。承認と差し戻しは人が確かめたときだけ
-    動き、使えない列では動かない。チェックは最新のレポートの分だけが残る
+27. Kiro の拡張が動かす `task` は、`list [--max-age 0]`、`show <id> --json`、`merge <id>`、`send-back <id> -`、`comment <id> -`、
+    `start <id>`、`done <id>` だけ(`<id>` は数字だけ)。コメントの文はいつも標準入力で、引数にもシェルにも入らない。メモ以外は
+    人が確かめたときだけ動き(「やめる」なら `task` は 1 回も動かない)、使えない列では動かない。同じカードの操作は 1 つずつ。
+    `task start` が始めなかったとき(待ち先がある、枠がない)は、始まったと出さない。チェックは最新のレポートの分だけが残る
 28. `task update` は、ボードの拡張が入っていて版が古い IDE にだけ、そのリリースの VSIX を入れる。拡張のない IDE には
-    何もしない。VSIX が取れない、入れられないときも更新は成功し、手で入れる案内を出す。VSIX の版は `bin/task` の
+    何もしない。拡張のない Kiro に入れるのは、かんたんセットアップ(`task _kiro-extension --install-missing`)だけで、
+    VS Code には入れない。入れたら `install-manifest.json` の `installed.kiro-extension`(`<拡張の ID>@<タグ>`)に残し、
+    記録があるのに拡張がない Kiro は、利用者が外したと見なして入れ直さない。アンインストールは記録があるときだけ外す。
+    `config.ini` の `[merge] queue = on` は、ファイルを新しく作るときだけ書く。VSIX が取れない、入れられないときも更新は成功し、手で入れる案内を出す。VSIX の版は `bin/task` の
     `VERSION` と同じ(`npm run package`)
+29. macOS で、リポジトリが NFD の名前で追跡しているファイルは、PR に NFC の名前でもう一度入らない。エージェントが
+    `precomposeunicode` を戻しても、そのファイルを NFC の名前で作り直しても同じ(作り直した中身は追跡している名前の変更になる)。
+    Linux と Windows の `add -A` は足す前と同じ
+30. `[runner] fallback` を書かなければ、開始は足す前と同じ。書いても、カードのエージェントの `[check]` が通れば
+    代わりは使わない。代わりで始めても、カードの Agent 欄は変えない
+31. 返事のない `gh` や、GitHub へつなぐ `git` は `NET_SECONDS` で止まり、子も孫も残らず、`task watch` は 1 行の `error:` を出して次の回に進む。
+    時間切れの書き込みはすぐやり直さず、カードを Blocked にも二重に始めもしない(`test_watch_goes_on_when_gh_never_answers`、
+    `test_a_write_that_timed_out_is_not_done_twice`)。`task _run` が始まらなかった開始は、再開の回数を使わず
+    (`test_a_start_that_timed_out_after_reaching_github_is_no_resume`)、人のコメントを次の開始に渡す
+    (`test_a_start_that_timed_out_keeps_the_comments_for_the_next_start`)
+32. 作業メモ `.task-notes.md` は、コミット、PR、Issue、通知、reviewer のプロンプトと worktree のどれにも出ない。レビューの前後で
+    中身は変わらず、レビュー中に止まっても残る。ない、空、壊れた文字、`NOTES_LIMIT` より大きいメモでも再開は進む。
+    メモは再開のプロンプトと、レポートなしで終わった実行の次の開始のプロンプトに入り、レポートがある実行の終わりに消える
+33. Blocked の選択肢の答え(`task send-back --choice`)は、いちばん新しい質問にだけ効く。選択肢がない、番号が範囲の外、新しい Status の
+    出来事がある、カードが Blocked でない、のどれでも何も書かずに断る。答えは人のコメントを残してから Ready に戻し、Goal は変えない。
+    読めない選択肢は選択肢のない Blocked と同じに扱い、実行を止めない。digest の `reason` は選択肢の有無にかかわらず 1 行目だけ
+    (`test_send_back_choice_answers_with_one_comment_and_reruns_on_the_same_pr`、`test_send_back_choice_refuses_without_writing_anything`、
+    `test_an_old_one_line_blocked_and_a_broken_one_keep_the_text_and_never_stop_the_run`)
 
 ## 10. テストの仕組み
 
@@ -1194,7 +1303,10 @@ v2 のセッションのファイルに残ることを 2.28.0 で確かめた)�
   `windows/doctor.ps1`(診断。ユーザーフォルダーの下のファイルを何も変えないことも確かめる)は、
   一時的なユーザーフォルダー、偽物の GitHub Releases(手元の HTTP サーバー)、HKCU の下のテスト用の鍵を
   ユーザーとマシンの環境(PATH)にして動かし、本物の PATH を変えない。CI の `standard-user` のジョブは、同じテストを
-  管理者でない標準のユーザーで動かす(`tests/ci/as-standard-user.ps1`。タスク スケジューラでそのユーザーとして)
+  管理者でない標準のユーザーで動かす(`tests/ci/as-standard-user.ps1`。タスク スケジューラでそのユーザーとして)。
+  Kiro の CLI は偽物の `kiro.exe`(`TASK_TEST_IDE_CLIS`。空の値は PowerShell から見えないので、テストは「ない」を
+  存在しないパスで表す)で、日本語と空白のあるユーザーフォルダーでも、拡張の追加、外した拡張が戻らないこと、失敗しても
+  進むこと、アンインストールを確かめる
 - `tests/live_board.py`: テストではない。本物の GitHub の試験用ボードで、カードを 1 枚 PR まで進めて片付ける
   (windows.yml の `live`。ボタンで動かす。[release.md](../release.md#windows-を本物のボードで確かめる))
 - `tests/ci/scope.py`: CI のジョブの最初のステップ。PR が変えたファイル(base との分かれ目から。名前の変更は前と後の両方)が

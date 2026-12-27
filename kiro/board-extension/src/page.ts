@@ -2,7 +2,7 @@
 // Markdown already turned into HTML (by the IDE's Markdown extension, else shown as text). The page loads only the
 // script and style shipped in media/ (CSP); its links go through the extension, which opens https ones in the browser.
 import type { Action, Report, Shown } from './report.ts'
-import { ACTIONS, LABELS, applies, takesText } from './report.ts'
+import { ACTIONS, LABELS, applies, shows, takesText } from './report.ts'
 
 export type Result = { kind: 'done' | 'failed' | 'notrun' | 'busy'; text: string }
 export type Page = {
@@ -49,6 +49,9 @@ const WHY_NOT: Record<Action, string> = {
   approve: 'PR のある In review か Blocked のカードだけ承認できます',
   sendBack: 'In review、wait for merge、Blocked のカードだけ差し戻せます',
   note: '',
+  retry: 'Blocked のカードだけもう一度動かせます',
+  finish: 'PR のない In review のカードだけ完了にできます',
+  start: '', cancel: '',
 }
 
 const resultLine = (r: Result | undefined): string => !r ? '<div id="result" class="result"></div>'
@@ -74,7 +77,7 @@ ${verdictLine(r)}
     ? `<section class="empty"><p>まだレポートがありません。Issue のコメントは下にあります。</p></section>`
     : [section('Blocked', md(r.blocked), 'blocked'), section('Summary', md(r.summary)),
       section('How to check it yourself', md(r.howToCheck)), section('Please review', review)].join('\n')
-  const buttons = ACTIONS.map(act => {
+  const buttons = ACTIONS.filter(act => shows(act, t.status, t.pr || r.pr)).map(act => {
     const ok = applies(act, t.status, t.pr || r.pr)
     return `<button class="act ${act}" data-act="${act}" data-off="${ok ? '' : '1'}"${ok && !p.busy ? '' : ' disabled'}${ok ? '' : ` title="${esc(WHY_NOT[act])}"`}>${esc(LABELS[act])}</button>`
   }).join('')

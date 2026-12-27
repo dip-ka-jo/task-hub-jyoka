@@ -31,7 +31,7 @@ $Startup = [IO.Path]::Combine([Environment]::GetFolderPath('Startup'), 'task-hub
 $Again = 'powershell -ExecutionPolicy Bypass -File windows\uninstall.ps1 -Yes'
 # The order things are removed in: the watch first (it runs task), then what Kiro reads, task, and what they use;
 # uv last, after the Python it installed. PATH entries go before the folders they name.
-$Keys = 'watch', 'slack-triage-autostart', 'slack-triage', 'kiro-hook', 'kiro-workflow', 'kiro-steering', 'kiro-skill-task', 'kiro-skill-chief', 'kiro-settings',
+$Keys = 'watch', 'slack-triage-autostart', 'slack-triage', 'kiro-extension', 'kiro-hook', 'kiro-workflow', 'kiro-steering', 'kiro-skill-task', 'kiro-skill-chief', 'kiro-settings',
   'config', 'task', 'task-sh', 'user-path',
   'kiro-cli-path', 'git-path', 'task-hub', 'kiro-cli', 'git-credential', 'gh', 'uv-python', 'uv', 'git'
 
@@ -57,6 +57,27 @@ function Mine($p) { "$p".StartsWith("$Root\") -and "$p".Length -gt $Root.Length 
 
 $script:n = 0
 $script:failed = 0
+function Get-KiroIdeCli {  # Kiro's own CLI (the IDE's, not kiro-cli), as bin/task_hub.py ide_clis finds it, or $null. TASK_TEST_IDE_CLIS is for tests
+  if ($null -ne $env:TASK_TEST_IDE_CLIS) {
+    return @($env:TASK_TEST_IDE_CLIS -split ';' | Where-Object {
+      $_ -and [IO.Path]::GetFileNameWithoutExtension($_) -eq 'kiro' -and [IO.File]::Exists($_) }) | Select-Object -First 1
+  }
+  $found = Get-Command kiro -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 | ForEach-Object { $_.Source }
+  foreach ($c in $found, (Join-Path $env:LOCALAPPDATA 'Programs\Kiro\bin\kiro.cmd')) {
+    if ($c -and [IO.File]::Exists($c)) { return $c }
+  }
+}
+
+function Get-BoardExtension($cli) {  # the board extension's version in that Kiro, or '' (it is not there, or the CLI did not answer)
+  $ErrorActionPreference = 'Continue'
+  try {
+    $lines = @($null | & $cli --list-extensions --show-versions 2>$null | ForEach-Object { "$_" })
+    if ($LASTEXITCODE -ne 0) { return '' }
+    $m = $lines | ForEach-Object { if ($_ -match '(?i)^jyoka\.task-hub-board@(\S+)') { $Matches[1] } } | Select-Object -First 1
+    return "$m"
+  } catch { return '' }
+}
+
 function Remove-Thing($what, [scriptblock]$how) {  # only listed without -Yes
   $script:n++
   if (-not $Yes) { Write-Host "- $what"; return }
@@ -245,6 +266,13 @@ else { Remove-Item -LiteralPath '$($v -replace "'", "''")' }
       if (-not (Mine $v) -or -not (Test-Path -LiteralPath $v) -or -not ([IO.File]::ReadAllText($v)).Contains($Marker)) { continue }
       Remove-Thing (Tilde $v) ([scriptblock]::Create("Remove-Item -LiteralPath '$($v -replace "'", "''")'"))
     }
+    'kiro-extension' {  # the board extension, only when the installer put it there (the record) and it is still in Kiro
+      $cli = Get-KiroIdeCli
+      if (-not $cli -or -not (Get-BoardExtension $cli)) { continue }
+      Remove-Thing 'Kiro のボードの拡張(jyoka.task-hub-board)' ([scriptblock]::Create(
+        "`$ErrorActionPreference = 'Continue'; `$o = `$null | & '$($cli -replace "'", "''")' --uninstall-extension jyoka.task-hub-board 2>&1; " +
+        "if (`$LASTEXITCODE) { throw ((`$o | Select-Object -Last 1) -join '') }"))
+    }
     'kiro-settings' {  # a file of the user's that the installer changed one setting in: said, not removed
       $script:settings = $v
     }
@@ -310,7 +338,7 @@ if ($script:failed -gt 0) {  # the manifest stays: run it again
   Write-Host "次にすること: 消せなかったもの(使っているプログラムを閉じて)を確かめて、もう一度 $Again を実行してください"
   exit 1
 }
-foreach ($f in $Manifest, (Join-Path $State 'gh-login.ps1'), (Join-Path $State 'kiro-login.ps1')) {
+foreach ($f in $Manifest, (Join-Path $State 'kiro-extension-seen'), (Join-Path $State 'gh-login.ps1'), (Join-Path $State 'kiro-login.ps1')) {
   Remove-Item -LiteralPath $f -ErrorAction SilentlyContinue
 }
 Write-Host '次にすること: Kiro を再起動してください(/task と /chief が外れます)'

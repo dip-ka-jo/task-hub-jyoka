@@ -9,6 +9,7 @@ the reader may ask it for an Issue's comments only, and IssueCommentsTest's fake
 Skipped without cargo, and on Windows (no PTY).
 """
 import calendar
+import hashlib
 import json
 import os
 import re
@@ -18,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 import unittest
 from pathlib import Path
 
@@ -70,10 +72,21 @@ class Screen:
             elif c == "\n":
                 self.row = min(self.row + 1, self.rows - 1)
             elif c >= " ":
-                if self.col < self.cols:
-                    self.grid[self.row][self.col] = c
-                self.col += 1
+                self.put(c)
+                if unicodedata.east_asian_width(c) in "WF":  # two columns: "" is the second half of c
+                    self.put("")
             at += 1
+
+    def put(self, c):
+        """One column. As in a terminal, writing over either half of a wide character blanks its other half."""
+        row = self.grid[self.row]
+        if self.col < self.cols:
+            if row[self.col] == "" and self.col > 0:
+                row[self.col - 1] = " "
+            if self.col + 1 < self.cols and row[self.col + 1] == "":
+                row[self.col + 1] = " "
+            row[self.col] = c
+        self.col += 1
 
     def text(self, rows=None, cols=None):
         rows, cols = rows or (0, self.rows), cols or (0, self.cols)
@@ -1297,6 +1310,100 @@ class HerdrPaneTest(TuiCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn("error: herdr pane split failed: no such pane", r.stdout)  # task-rs says errors on stdout
         self.assertEqual(len(self.calls()), 1)
+
+
+class DetailsGateTest(TuiCase):
+    """The details say whether a card moves by itself: autopilot and the Readiness gate, from config.ini, the Goal and
+    readiness.json, and they change when those files do. Nothing is asked of GitHub."""
+
+    def card(self, number, title, status, body, repo="someone/app"):
+        card = item(number, title, status, repo)
+        card["content"]["body"] = body
+        return card
+
+    def readiness(self, key=("someone", "7", "someone/tasks"), **cards):
+        """readiness.json as bin/task writes it, each card's verdict given to the Goal `(verdict, goal)`."""
+        def hashed(goal):  # bin/task's goal_hash
+            return hashlib.sha256(goal.replace("\r\n", "\n").strip().encode()).hexdigest()[:16]
+        entries = {n[1:]: {"read": "", "research": v == "research", "verdict": "" if v == "research" else v,
+                           "hash": hashed(goal)} for n, (v, goal) in cards.items()}
+        (self.state / "readiness.json").write_text(json.dumps({"key": list(key), "cards": entries}))
+
+    def details(self):
+        """The screen with its runs of spaces made one: the details' label and value, and each pane, stay on a row."""
+        return re.sub(r" +", " ", self.screen.text())
+
+    def config(self, *lines):
+        path = self.home / ".config" / "task-hub" / "config.ini"
+        path.write_text("[board]\nproject = someone/7 ; a comment\nissues = someone/tasks\n\n" + "\n".join(lines) + "\n")
+
+    def test_the_details_show_autopilot_and_the_gate_and_follow_the_files(self):
+        gated, off = "### Goal\nsomething\nReadiness: require", "### Goal\nother\n- **Autopilot: off**"
+        self.config("[autopilot]", "repos = someone/else,", "  SomeOne/App ; a comment", "", "[runner]", "readiness = warn")
+        self.readiness(_5=("NO-GO", gated))
+        self.write_board(self.card(5, "Gated", "In review", gated), self.card(6, "Kept", "Blocked", off),
+                         self.card(7, "Elsewhere", "Backlog", "### Goal\nthird", repo="someone/third"))
+        self.start()
+
+        self.wait_screen("#5 Gated")
+        self.wait_screen("autopilot on（[autopilot] repos にある）", self.details)
+        self.wait_screen("readiness require・NO-GO（task check で GO が要る）", self.details)
+        self.press("j")
+        self.wait_screen("#6 Kept")
+        self.wait_screen("autopilot off（Goal に Autopilot: off）", self.details)
+        self.wait_screen("readiness warn・未 check（GO がなくても始まる）", self.details)
+        self.press("j")
+        self.wait_screen("#7 Elsewhere")
+        self.wait_screen("autopilot off（repo が [autopilot] repos に無い）", self.details)
+
+        # with no key: the verdict arrives, then is one for an earlier Goal, then is another board's
+        self.press("k")
+        self.wait_screen("#6 Kept")
+        self.readiness(_6=("GO", off))
+        self.wait_screen("readiness warn・GO（GO があるので始められる）", self.details)
+        self.readiness(_6=("GO", "### Goal\nbefore an edit"))
+        self.wait_screen("readiness warn・stale（GO がなくても始まる）", self.details)
+        self.readiness(key=("someone", "8", "someone/tasks"), _6=("GO", off))
+        self.wait_screen("readiness warn・未 check（GO がなくても始まる）", self.details)
+        self.readiness(_6=("research", off))
+        self.wait_screen("readiness 対象外（--research のカード）", self.details)
+
+        # with no key: the config changes
+        self.press("k")
+        self.wait_screen("#5 Gated")
+        self.config("[runner]", "readiness = off")
+        self.wait_screen("autopilot off（repo が [autopilot] repos に無い）", self.details)
+        self.wait_screen("readiness require・未 check（task check で GO が要る）", self.details)
+        self.assertEqual(self.quit(), 0)
+        self.assertFalse(self.gh_calls.exists(), "the details asked GitHub")
+
+    def test_repos_on_two_lines_a_research_card_and_an_off_line_in_a_list_item(self):
+        required, off = "### Goal\nReadiness: require\n", "### Goal\n- **Autopilot: off**\n"
+        config = self.home / ".config" / "task-hub" / "config.ini"
+        config.write_text(config.read_text() + "\n[autopilot]\nrepos = other/thing,\n    Someone/App ; the app\n"
+                                                "\n[runner]\nreadiness = warn\n")
+        self.readiness(_5=("NO-GO", required), _7=("research", ""))
+        self.write_board(self.card(5, "Alpha", "In review", required), self.card(6, "Beta", "Backlog", off),
+                         self.card(7, "Gamma", "Backlog", "", repo="someone/lib"))
+        self.start()
+        self.wait_screen("autopilot on（[autopilot] repos にある）")
+        self.wait_screen("readiness require・NO-GO（task check で GO が要る）")
+        self.press("j")  # the order of the board: In review, then Backlog as updated last first
+        self.wait_screen("#7 Gamma")
+        self.wait_screen("autopilot off（repo が [autopilot] repos に無い）")
+        self.wait_screen("readiness 対象外（--research のカード）")
+        self.press("j")
+        self.wait_screen("#6 Beta")
+        self.wait_screen("autopilot off（Goal に Autopilot: off）")
+        self.wait_screen("readiness warn・未 check（GO がなくても始まる）")
+        self.assertEqual(self.quit(), 0)
+
+    def test_the_board_stays_as_it_was(self):
+        self.config("[autopilot]", "repos = someone/app")
+        self.write_board(self.card(5, "Gated", "In review", "### Goal\nsomething"))
+        self.start()
+        row = next(line for line in self.wait_screen("#5 Gated").splitlines() if "▶" in line)
+        self.assertRegex(row.split("│")[1], r"^▶ #5 +review +Gated +$")
 
 
 class ClosedPipeTest(TuiCase):

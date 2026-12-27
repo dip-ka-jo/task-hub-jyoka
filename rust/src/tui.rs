@@ -4,8 +4,9 @@
 //! comments of an Issue opened in the reader.
 //! `g` lends the terminal to Lazygit in the selected task's worktree: Lazygit is not read only, the board is.
 
-use super::{alive, ago, board_config, epoch, fail, fetch, fetch_comments, fetched_line, load_local, now, read_json, saved_comments,
-            shown_status, state, tasks, text, tilde, try_board_config, Task};
+use super::gate::Gate;
+use super::{alive, ago, board_config, config_path, epoch, fail, fetch, fetch_comments, fetched_line, load_local, now, read_json,
+            saved_comments, shown_status, state, tasks, text, tilde, try_board_config, Task};
 use ratatui::crossterm::event::{self, DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableMouseCapture, Event,
                                 KeyCode, KeyEventKind, KeyModifiers, MouseEventKind};
 use ratatui::crossterm::terminal::{enable_raw_mode, Clear as ClearScreen, ClearType, EnterAlternateScreen};
@@ -488,7 +489,7 @@ fn executable(p: &Path) -> bool {
 
 /// The confirmation shown before Lazygit opens: which task, where, and what Lazygit can do there.
 fn handoff_lines(t: &Target, title: &str) -> Vec<Line<'static>> {
-    let field = |k: &str, v: String| Line::from(vec![Span::styled(format!("{k:<9}"), Style::new().dim()), v.into()]);
+    let field = |k: &str, v: String| Line::from(vec![Span::styled(format!("{k:<10}"), Style::new().dim()), v.into()]);
     let mut lines = vec![
         field("task", format!("#{} {title}", t.id)),
         field("repo", if t.repo.is_empty() { "-".into() } else { t.repo.clone() }),
@@ -1200,7 +1201,8 @@ struct App {
     status: String,
     alert: bool, // the status is a Lazygit failure: shown in yellow until the next key
     offset: i64,
-    seen: (Option<SystemTime>, Option<SystemTime>, Option<SystemTime>),
+    seen: [Option<SystemTime>; 5],
+    gate: Gate, // autopilot and the Readiness gate, for the details
     loaded_at: f64,
     fetching: Option<Receiver<Result<(usize, bool), String>>>,
     confirm: Option<(Target, String)>, // `g` asks first: the target and the card's title
@@ -1214,15 +1216,16 @@ impl App {
             board: vec![], age: 0.0, changed: false, error: String::new(), events: vec![],
             selected: ListState::default(), details: 0, details_page: 1, reader: None,
             status: "read only: GitHub is read only when you press f".into(), alert: false,
-            offset: utc_offset(), seen: (None, None, None), loaded_at: 0.0, fetching: None, confirm: None, launch: None,
+            offset: utc_offset(), seen: [None; 5], gate: Gate::load(), loaded_at: 0.0, fetching: None, confirm: None, launch: None,
             quit: false,
         };
         app.reload();
         app
     }
 
-    fn files() -> (Option<SystemTime>, Option<SystemTime>, Option<SystemTime>) {
-        (mtime(&state("board-cache.json")), mtime(&state("events.jsonl")), mtime(&state("runs")))
+    fn files() -> [Option<SystemTime>; 5] {
+        [mtime(&state("board-cache.json")), mtime(&state("events.jsonl")), mtime(&state("runs")),
+         mtime(&state("readiness.json")), mtime(&config_path())]
     }
 
     /// Reads the board, the runs and the events again, keeping the selected card, and the reader's task and place.
@@ -1237,6 +1240,7 @@ impl App {
             }
             Err(e) => self.error = e,
         }
+        self.gate = Gate::load();
         let text_ = fs::read_to_string(state("events.jsonl")).unwrap_or_default();
         let lines: Vec<&str> = text_.lines().collect();
         self.events = lines[lines.len().saturating_sub(300)..].iter()
@@ -1514,14 +1518,17 @@ impl App {
             f.render_widget(Paragraph::new("no open cards").block(Block::bordered().title(" Details ")), area);
             return;
         };
-        let field = |k: &str, v: String| Line::from(vec![Span::styled(format!("{k:<9}"), Style::new().dim()), v.into()]);
+        // ten columns: "autopilot", "readiness" and "waits for" need the gap after their nine
+        let field = |k: &str, v: String| Line::from(vec![Span::styled(format!("{k:<10}"), Style::new().dim()), v.into()]);
         let mut lines = vec![
             Line::from(format!("#{} {}", t.id, t.title)).bold(),
             Line::default(),
-            Line::from(vec![Span::styled(format!("{:<9}", "status"), Style::new().dim()),
+            Line::from(vec![Span::styled(format!("{:<10}", "status"), Style::new().dim()),
                             Span::styled(shown_status(t), Style::new().fg(color(&t.status)))]),
             field("repo", t.repo.clone()),
             field("agent", if t.agent.is_empty() { "default".into() } else { t.agent.clone() }),
+            field("autopilot", self.gate.autopilot(t)),
+            field("readiness", self.gate.readiness(t)),
             field("issue", t.url.clone()),
         ];
         if let Some(pr) = self.pr_of(t) {
@@ -1762,7 +1769,7 @@ mod tests {
         let s = String::new;
         Task { id: "5".into(), url: "https://github.com/someone/tasks/issues/5".into(), body: body.into(), base: s(),
                worktree: s(), pr: s(), log: s(), started: s(), num: 5, title: "Alpha".into(), updated: s(), status: s(),
-               repo: s(), agent: s(), stage: s(), running: false, waits_for: s() }
+               repo: s(), agent: s(), stage: s(), running: false, research: false, waits_for: s() }
     }
 
     /// The Markdown's lines as text, each wrapped at `width`.

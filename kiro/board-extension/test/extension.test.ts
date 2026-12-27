@@ -522,14 +522,15 @@ test('素の task を呼ぶコードがない: プロセスを起動するのは
   // the shell only on Windows, for task.cmd (cmd.exe); the arguments are what execTask is given
   assert.deepEqual(calls.filter(c => /^execFile\(WINDOWS \? `"\$\{task\}"` : task, args, \{$/.test(c)).length, 2)
   // and execTask (or the decision view's taskCli, which is execTask) is given only these: list [--max-age 0],
-  // show <id> --json, and argsOf()'s merge <id>, send-back <id> -, comment <id> -
+  // show <id> --json, and argsOf()'s merge <id>, send-back <id> -, comment <id> -, start <id>, done <id>
   const given = sources.filter(f => f.endsWith('.ts')).flatMap(f =>
     readFileSync(f, 'utf8').match(/\b(?:execTask|taskCli)\((?!args:).*?(?=, (?:TIMEOUT_MS|SHOW_MS|ACTION_MS)\b)/g) ?? [])
   assert.deepEqual(given.sort(), ["execTask(['list', ...(fresh ? ['--max-age', '0'] : [])]",
-    "taskCli(['show', o.id, '--json']", 'taskCli(argsOf(action, t.id)'])
+    "taskCli(['show', o.id, '--json']", 'taskCli(argsOf(action, given)', 'taskCli(argsOf(action, t.id)'])
   const report = createRequire(import.meta.url)(join(dir, 'report.js'))
-  assert.deepEqual(report.ACTIONS.map((a: string) => report.argsOf(a, '12')),
-    [['merge', '12'], ['send-back', '12', '-'], ['comment', '12', '-']])
+  assert.deepEqual([...report.ACTIONS, ...report.ROW_ACTIONS].map((a: string) => report.argsOf(a, '12')),
+    [['merge', '12'], ['send-back', '12', '-'], ['comment', '12', '-'], ['start', '12'], ['done', '12'], ['start', '12'],
+      ['done', '12']])
   assert.deepEqual(calls.filter(c => /^execFile\('git', \[\.\.\.SAFE, '-C', wt, \.\.\.args\], \{$/.test(c)).length, 2)
   for (const f of sources) {
     const text = readFileSync(f, 'utf8')
@@ -802,11 +803,19 @@ test('カードの行に Goal・変更・ログの操作が出て、PR の行は
     await b.refresh()
     const review = b.view('要対応 3')
     // the cards waiting on you also have Decide; the others only Goal, Changes and Log
-    assert.deepEqual(review.map((i: any) => i.contextValue), ['taskHub.card.decide', 'taskHub.card.decide', 'taskHub.card.decide'])
+    assert.deepEqual(review.map((i: any) => i.contextValue), ['taskHub.card.decide.blocked', 'taskHub.card.decide', 'taskHub.card.decide'])
+    assert.deepEqual(b.view('Backlog 1').map((i: any) => i.contextValue), ['taskHub.card.backlog'])
     assert.deepEqual(b.view('実行中 2').map((i: any) => i.contextValue), ['taskHub.card', 'taskHub.card'])
     assert.deepEqual(items.filter((m: any) => m.command === 'taskHub.task.decide').map((m: any) => [m.when, m.group]), [
-      ['view == taskHub.board && viewItem == taskHub.card.decide', 'inline@0'],
-      ['view == taskHub.board && viewItem == taskHub.card.decide', 'task@0']])
+      ['view == taskHub.board && viewItem =~ /^taskHub\\.card\\.decide/', 'inline@0'],
+      ['view == taskHub.board && viewItem =~ /^taskHub\\.card\\.decide/', 'task@0']])
+    // Start on Backlog; Cancel on Backlog and Blocked; neither on the command palette (they need a card)
+    const when = (c: string) => items.filter((m: any) => m.command === c).map((m: any) => m.when)
+    assert.deepEqual(when('taskHub.task.start'), Array(2).fill('view == taskHub.board && viewItem == taskHub.card.backlog'))
+    assert.deepEqual(when('taskHub.task.cancel'),
+      Array(2).fill('view == taskHub.board && viewItem =~ /^taskHub\\.card\\.(backlog|decide\\.blocked)$/'))
+    assert.deepEqual(p.contributes.menus.commandPalette.filter((m: any) => m.when === 'false').map((m: any) => m.command),
+      ['taskHub.task.start', 'taskHub.task.cancel'])
     assert.equal(review[1].command, undefined) // the card's own row opens nothing by itself, as before
     const children = b.view('要対応 3', '#75 Test kiro automation workflow')
     assert.deepEqual(children.map((i: any) => i.contextValue), [undefined, undefined]) // verdict and PR rows: no actions
@@ -1506,4 +1515,157 @@ test('Windows: task.cmd に文を標準入力で渡す(cmd.exe が展開しな�
 test('判断の画面のスクリプト: 同梱のものだけで、外を読まず、HTML を文字列から作らない', () => {
   const script = readFileSync(join(ROOT, 'media', 'decide.js'), 'utf8')
   assert.doesNotMatch(script, /https?:|fetch\(|import\(|innerHTML|outerHTML|insertAdjacentHTML|eval\(|new Function/)
+})
+
+// ---------- Start, Retry, Finish and Cancel ----------
+
+const buttonsOf = (html: string): string[] => [...html.matchAll(/<button class="act (\w+)" data-act="\w+" data-off="(\d?)"( disabled)?/g)]
+  .map(m => `${m[1]}${m[3] ? ':disabled' : ''}`)
+
+test('始める・取り消す: 行のボタンは Backlog と Blocked のカードにだけ。やめたら task は 1 回も動かない', async () => {
+  const task = fakeTask(() => showOf('75', 'In review', ''))
+  const b = start(listRun, NO_FILES, memento(), task.exec)
+  try {
+    await b.refresh()
+    b.seen.answers.push(undefined) // Esc
+    await b.seen.commands.get('taskHub.task.start')!(cardNode(b, '64'))
+    assert.deepEqual(b.seen.asked, [{ text: '#64 aica v1: Render 公開とデプロイ smoke(HITL) を始めますか?', detail: 'task start 64',
+      choices: ['始める'] }])
+    b.seen.answers.push(undefined)
+    await b.seen.commands.get('taskHub.task.cancel')!('110')
+    assert.equal(b.seen.asked[1].detail, 'task done 110')
+    assert.deepEqual(task.calls, [])
+    // a card of another column is not asked about, and nothing runs
+    for (const [cmd, id] of [['start', '75'], ['start', '110'], ['cancel', '75'], ['cancel', '111'], ['start', '999']]) {
+      await b.seen.commands.get(`taskHub.task.${cmd}`)!(id)
+    }
+    assert.equal(b.seen.asked.length, 2)
+    assert.equal(b.seen.warnings.length, 5)
+    // not an id: nothing is given to task
+    for (const bad of ['12; rm -rf ~', '--agent', '', undefined, { task: 5 }]) await b.seen.commands.get('taskHub.task.start')!(bad)
+    assert.deepEqual(task.calls, [])
+    // yes: task start 64, then the board is read again
+    b.seen.answers.push('始める')
+    task.acted = { exitCode: 0, stdout: 'task:\n  id: 64\n  title: "x"\n  status: In progress\n', stderr: '' }
+    await b.seen.commands.get('taskHub.task.start')!('64')
+    assert.deepEqual(task.calls, [{ args: ['start', '64'], ms: 300_000 }])
+    assert.deepEqual(b.seen.messages.at(-1), '#64 始める: 済み\ntask start 64\ntask:\n  id: 64\n  title: "x"\n  status: In progress\n始まりました')
+    b.seen.answers.push('取り消す')
+    await b.seen.commands.get('taskHub.task.cancel')!('110')
+    assert.deepEqual(task.calls[1], { args: ['done', '110'], ms: 300_000 })
+    assert.match(b.seen.messages.at(-1), /^#110 取り消す: 済み/)
+  } finally {
+    b.stop()
+  }
+})
+
+test('始める: task start が始めなかったときは、始まったと出さない。失敗は task の出力をそのまま出す', async () => {
+  const task = fakeTask(() => showOf('75', 'In review', ''))
+  const b = start(listRun, NO_FILES, memento(), task.exec)
+  try {
+    await b.refresh()
+    const run = async (out: unknown) => {
+      b.seen.answers.push('始める')
+      task.acted = out
+      await b.seen.commands.get('taskHub.task.start')!('64')
+      return (b.seen.messages.at(-1) as string)
+    }
+    const waiting = await run({ exitCode: 0, stdout: 'task:\n  id: 64\n  status: Ready\n  waits_for: #109 (it starts by itself once they are done)\n', stderr: '' })
+    assert.match(waiting, /Ready にしました。まだ始まっていません\(待ち: #109\)$/)
+    assert.doesNotMatch(waiting, /始まりました/)
+    const full = await run({ exitCode: 0, stdout: 'task:\n  id: 64\n  status: Ready\n', stderr: '' })
+    assert.match(full, /まだ始まっていません/)
+    assert.doesNotMatch(full, /始まりました/)
+    assert.match(await run({ exitCode: 0, stdout: 'task: #64 already Ready (no-op)\n', stderr: '' }), /何も変えていません/)
+    b.seen.answers.push('始める')
+    task.acted = { exitCode: 1, stdout: '', stderr: 'error: task 64 is Done; only Backlog or Blocked tasks can be started\n' }
+    await b.seen.commands.get('taskHub.task.start')!('64')
+    assert.equal(b.seen.warnings.at(-1), '#64 始める: 失敗\ntask start 64\nerror: task 64 is Done; only Backlog or Blocked tasks can be started')
+  } finally {
+    b.stop()
+  }
+})
+
+test('始める: 動いている間に同じボタンをもう一度押しても、2 回は動かない', async () => {
+  const task = fakeTask(() => showOf('75', 'In review', ''))
+  const b = start(listRun, NO_FILES, memento(), task.exec)
+  try {
+    await b.refresh()
+    let finish = (_: unknown) => {}
+    task.acted = new Promise(resolve => { finish = resolve })
+    b.seen.answers.push('始める', '始める')
+    const first = b.seen.commands.get('taskHub.task.start')!('64')
+    const second = b.seen.commands.get('taskHub.task.start')!('64') // while the first one is asking or running
+    await second
+    await eventually(() => task.calls.length === 1)
+    await settle()
+    assert.deepEqual(task.calls.map(c => c.args), [['start', '64']])
+    assert.equal(b.seen.asked.length, 1)
+    finish({ exitCode: 0, stdout: 'task:\n  status: In progress\n', stderr: '' })
+    await first
+    assert.deepEqual(task.calls.map(c => c.args.slice(0, 2)), [['start', '64'], ['show', '75']].slice(0, 1))
+  } finally {
+    b.stop()
+  }
+})
+
+test('判断の画面: もう一度は Blocked に、完了にするは PR のない In review にだけ出る。やめたら動かさない', async () => {
+  for (const [id, status, pr, shown] of [['110', 'Blocked', 'https://github.com/jyoka/task-hub/pull/36', ['approve', 'sendBack', 'note', 'retry']],
+    ['75', 'In review', 'https://github.com/jyoka/task-hub/pull/36', ['approve', 'sendBack', 'note']],
+    ['75', 'In review', '', ['approve:disabled', 'sendBack', 'note', 'finish']],
+    ['90', 'wait for merge', '', ['approve:disabled', 'sendBack', 'note']]] as Array<[string, string, string, string[]]>) {
+    const task = fakeTask(() => showOf(id, status, '2026-11-03T00:00:00Z', pr).replace(/\\n\\nPR: [^"]*/, ''))
+    const b = start(listRun, NO_FILES, memento(), task.exec)
+    try {
+      await b.refresh()
+      await b.seen.commands.get('taskHub.task.decide')!(id)
+      assert.deepEqual(buttonsOf(b.seen.panels[0].webview.html), shown, `${status} ${pr}`)
+    } finally {
+      b.stop()
+    }
+  }
+  const task = fakeTask(() => showOf('75', 'In review', '2026-11-03T00:00:00Z', '').replace(/\\n\\nPR: [^"]*/, ''))
+  const b = start(listRun, NO_FILES, memento(), task.exec)
+  try {
+    await b.refresh()
+    await b.seen.commands.get('taskHub.task.decide')!('75')
+    const panel = b.seen.panels[0]
+    b.seen.answers.push(undefined)
+    panel.send({ type: 'act', action: 'finish', text: '' })
+    await eventually(() => panel.posted.length === 1)
+    assert.equal(b.seen.asked[0].text, '#75 Test kiro automation workflow を完了にしますか?')
+    assert.equal(b.seen.asked[0].detail, 'task done 75')
+    assert.equal(task.calls.length, 1) // only the show
+    b.seen.answers.push('完了にする')
+    panel.send({ type: 'act', action: 'finish', text: '' })
+    await eventually(() => task.calls.length === 3, 'read again')
+    assert.deepEqual(task.calls[1].args, ['done', '75'])
+    panel.send({ type: 'act', action: 'start', text: '' }) // the row's action: not taken by the view
+    panel.send({ type: 'act', action: 'cancel', text: '' })
+    await settle()
+    assert.equal(task.calls.length, 3)
+  } finally {
+    b.stop()
+  }
+})
+
+test('判断の画面: もう一度は task start を動かし、待っているだけなら始まったと出さない', async () => {
+  const task = fakeTask(() => showOf('110', 'Blocked', '2026-11-03T00:00:00Z'))
+  const b = start(listRun, NO_FILES, memento(), task.exec)
+  try {
+    await b.refresh()
+    await b.seen.commands.get('taskHub.task.decide')!('110')
+    const panel = b.seen.panels[0]
+    b.seen.answers.push('もう一度動かす')
+    task.acted = { exitCode: 0, stdout: 'task:\n  id: 110\n  status: Ready\n  waits_for: #109 (it starts by itself once they are done)\n', stderr: '' }
+    panel.send({ type: 'act', action: 'retry', text: '' })
+    await eventually(() => task.calls.length === 3, 'read again')
+    assert.equal(b.seen.asked[0].text, '#110 Test kiro automation workflow をもう一度動かしますか?')
+    assert.deepEqual(task.calls[1], { args: ['start', '110'], ms: 300_000 })
+    const done = panel.posted.find((m: any) => m.kind === 'done')
+    assert.match(done.text, /Ready にしました。まだ始まっていません\(待ち: #109\)$/)
+    assert.doesNotMatch(done.text, /始まりました/)
+  } finally {
+    b.stop()
+  }
 })

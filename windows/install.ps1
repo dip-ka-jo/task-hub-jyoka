@@ -826,10 +826,16 @@ function Stage-Kiro {
   $note = if ($kept) { "。$($kept -join '、') は別のものを指しているので、そのままにしました" } else { '' }
   # The board extension (docs/kiro-ide.md, section 10): this release's, from its GitHub release, in the IDEs that
   # have an older one. Never stops the installer; what it did or why it could not is told here.
+  # --install-missing: this is the easy setup, so Kiro without the extension gets it too (not VS Code), unless the
+  # manifest says it was put there once and the person took it out. `task` does it, as for kiro/install.sh; its
+  # record line is "<id>@<tag>".
   $env:TASK_GH = $script:Gh  # gh may not be on this window's PATH yet (stage 3 just put it there)
-  $null = Runs $script:Python @((Join-Path $Lib 'bin\task'), '_kiro-extension')
+  $null = Runs $script:Python @((Join-Path $Lib 'bin\task'), '_kiro-extension', '--install-missing')
   Remove-Item Env:TASK_GH -ErrorAction SilentlyContinue
   $ext = @($script:Out | Where-Object { $_ -like 'kiro_extension: *' } | ForEach-Object { $_.Substring(16) })
+  $rec = @($script:Out | Where-Object { $_ -like 'kiro_extension_record: *' } | ForEach-Object { $_.Substring(23) }) |
+    Select-Object -Last 1
+  if ($rec -and $rec -ne $script:M.installed.'kiro-extension') { Set-Record 'kiro-extension' $rec }
   if ($ext) { $note += "。ボードの拡張: $($ext -join '; ')" }
   if ($did) {
     $script:changed = $true
@@ -1094,6 +1100,9 @@ Remove-Item -Recurse -Force $Work -ErrorAction SilentlyContinue
 & (Join-Path $PSScriptRoot 'doctor.ps1') -InInstall
 $doctorOk = $LASTEXITCODE -eq 0
 if ($changed) { Write-Host 'ここまで終わりました。' } else { Write-Host 'すべて済みです。変えたものはありません。' }
+if (-not $Watch -and -not $script:M.installed.watch) {  # only a suggestion: nothing is put there until the person says yes
+  Write-Host 'おすすめ: Windows にサインインしている間、task watch を動かし続けておくと、Ready に移したカードが自動で始まり、承認した PR も順にマージされます。入れないと、カードを始めるのも承認した PR をマージするのも、task を手で動かすまで進みません。入れてよければ、powershell -ExecutionPolicy Bypass -File windows\install.ps1 -Watch を実行してください。'
+}
 if ($Todo) {
   Write-Host "次にすること: $Todo"
 } elseif (-not $doctorOk) {

@@ -10,8 +10,8 @@ import type { Action, Report, Shown } from './report.ts'
 import type { Assets, Result } from './page.ts'
 import type { Ran } from './task.ts'
 import {
-  ACTIONS, LABELS, applies, argsOf, asTicks, commandLine, confirms, decidable, parseReport, parseShow, takesText,
-  tickedOf, withTick,
+  ACTIONS, LABELS, applies, argsOf, asTicks, commandLine, confirms, decidable, parseReport, parseShow, question,
+  startNote, takesText, tickedOf, withTick, yesOf,
 } from './report.ts'
 import { esc, markdownOf, notice, page } from './page.ts'
 import { execTask } from './task.ts'
@@ -20,6 +20,8 @@ import { byColumn } from '../../../claude/task-board/hooks/parse.ts'
 export type Exec = (args: string[], timeoutMs: number, stdin?: string) => Promise<Ran>
 
 export const DECIDE_COMMAND = 'taskHub.task.decide'
+export const START_COMMAND = 'taskHub.task.start'
+export const CANCEL_COMMAND = 'taskHub.task.cancel'
 const VIEW_TYPE = 'taskHub.decide'
 const TICKS_KEY = 'taskHub.ticks'
 const SHOW_MS = 60_000
@@ -98,7 +100,22 @@ export const registerDecide = (context: vscode.ExtensionContext, cards: () => Ca
       clear }).then(undefined, () => {})
   }
 
-  const act = async (o: Open, action: Action, text: string): Promise<void> => {
+  // The cards with an action asking or running (a button, or a row's): the same card is never run twice at once.
+  const working = new Set<string>()
+  const once = async (id: string, go: () => Promise<void>): Promise<void> => {
+    if (working.has(id)) return
+    working.add(id)
+    try { await go() } finally { working.delete(id) }
+  }
+  // What the run printed, plus for `task start` whether it did start the card.
+  const said = (action: Action, ran: Ran): string => {
+    const out = output(ran)
+    const note = ('exitCode' in ran && ran.exitCode === 0 && (action === 'start' || action === 'retry')) ? startNote(ran.stdout) : ''
+    return [out, note].filter(x => x !== '').join('\n')
+  }
+
+  const act = (o: Open, action: Action, text: string): Promise<void> => once(o.id, () => actNow(o, action, text))
+  const actNow = async (o: Open, action: Action, text: string): Promise<void> => {
     if (o.busy || !o.shown || !o.report || !ACTIONS.includes(action)) return
     const t = o.shown.task
     const label = LABELS[action]
@@ -110,8 +127,8 @@ export const registerDecide = (context: vscode.ExtensionContext, cards: () => Ca
     }
     const line = commandLine(action, t.id)
     if (confirms(action)) {
-      const yes = `${label}する`
-      const answer = await vscode.window.showWarningMessage(`#${t.id} ${t.title} を${label}しますか?`,
+      const yes = yesOf(action)
+      const answer = await vscode.window.showWarningMessage(question(action, t.id, t.title),
         { modal: true, detail: takesText(action) ? `${line}\n\n${text}` : line }, yes)
       if (answer !== yes) return status(o, { kind: 'notrun', text: `${label}: やめました` })
       if (o.busy) return
@@ -123,11 +140,11 @@ export const registerDecide = (context: vscode.ExtensionContext, cards: () => Ca
       .catch((e: unknown) => ({ reason: String(e) }))
     o.busy = false
     const ok = 'exitCode' in ran && ran.exitCode === 0
-    const result: Result = { kind: ok ? 'done' : 'failed', text: `${line}\n${output(ran)}`.trim() }
+    const result: Result = { kind: ok ? 'done' : 'failed', text: `${line}\n${said(action, ran)}`.trim() }
     if (ok && takesText(action)) o.draft = '' // a failure keeps the text, to try again
     if (o.closed) {
-      const said = `#${t.id} ${label}: ${ok ? '済み' : '失敗'}。${output(ran).split('\n').find(l => l.startsWith('error: ')) ?? ''}`
-      void (ok ? vscode.window.showInformationMessage(said) : vscode.window.showWarningMessage(said))
+      const told = `#${t.id} ${label}: ${ok ? '済み' : '失敗'}。${ok ? said(action, ran).split('\n').pop() : output(ran).split('\n').find(l => l.startsWith('error: ')) ?? ''}`
+      void (ok ? vscode.window.showInformationMessage(told) : vscode.window.showWarningMessage(told))
     } else {
       status(o, result, ok && takesText(action))
     }
@@ -175,6 +192,35 @@ export const registerDecide = (context: vscode.ExtensionContext, cards: () => Ca
     return picked?.id
   }
 
+  // A board row's Start and Cancel: ask, run, tell what `task` printed, read the board again.
+  const rowAction = (action: Action) => async (arg: unknown): Promise<void> => {
+    const given = typeof arg === 'string' ? arg : (arg as { task?: unknown } | undefined)?.task
+    if (typeof given !== 'string' || !validId(given)) {
+      void vscode.window.showWarningMessage(`タスクの番号ではありません: ${String(given)}`)
+      return
+    }
+    await once(given, async () => {
+      const card = cards().find(c => c.id === given)
+      const label = LABELS[action]
+      if (!card || !applies(action, card.status, '')) {
+        void vscode.window.showWarningMessage(`${label}: #${given} は${card ? ` ${card.status} なので` : ' ボードにないので'}使えません`)
+        return
+      }
+      const line = commandLine(action, given)
+      const yes = yesOf(action)
+      const answer = await vscode.window.showWarningMessage(question(action, given, card.title), { modal: true, detail: line }, yes)
+      if (answer !== yes) return
+      const ran = await taskCli(argsOf(action, given), ACTION_MS).catch((e: unknown) => ({ reason: String(e) }))
+      const ok = 'exitCode' in ran && ran.exitCode === 0
+      const text = `#${given} ${label}: ${ok ? '済み' : '失敗'}\n${line}\n${said(action, ran)}`.trim()
+      void (ok ? vscode.window.showInformationMessage(text) : vscode.window.showWarningMessage(text))
+      if (!ok) return
+      await refresh().catch(() => {})
+      const have = open.get(given)
+      if (have && !have.busy && !have.closed) await load(have)
+    })
+  }
+
   const openDecide = async (arg: unknown): Promise<void> => {
     const id = await target(arg)
     if (!id) return
@@ -198,5 +244,7 @@ export const registerDecide = (context: vscode.ExtensionContext, cards: () => Ca
   }
 
   context.subscriptions.push(vscode.commands.registerCommand(DECIDE_COMMAND, openDecide),
+    vscode.commands.registerCommand(START_COMMAND, rowAction('start')),
+    vscode.commands.registerCommand(CANCEL_COMMAND, rowAction('cancel')),
     { dispose: () => { for (const o of [...open.values()]) o.panel.dispose() } })
 }

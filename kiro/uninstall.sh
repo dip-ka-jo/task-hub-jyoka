@@ -17,8 +17,9 @@ ST_LABEL=com.task-hub.slack-triage
 MARK='task-hub: made by kiro/install.sh'
 # The order things are removed in: launchd first (it runs task watch, and the key of Slack triage), then Kiro's files,
 # then what they use; uv last, after the Python it installed.
-KEYS="launchd slack-triage-launchd slack-triage kiro-hook kiro-workflow kiro-steering kiro-skill-task kiro-skill-chief
-  kiro-settings config zprofile task task-hub kiro-cli kiro-cli-app git-credential gh uv-python uv"
+KEYS="launchd slack-triage-launchd slack-triage kiro-extension kiro-hook kiro-workflow kiro-steering kiro-skill-task kiro-skill-chief
+  kiro-settings config zprofile task task-hub kiro-cli kiro-cli-chat kiro-cli-term kiro-cli-app git-credential gh uv-python
+  uv"
 
 yes=
 for a in "$@"; do
@@ -84,6 +85,24 @@ unuv_python() {  # $1: uv, $2: the version. The link uv made in ~/.local/bin goe
   UV_PYTHON_BIN_DIR=$BIN_DIR "$1" python uninstall "$2" || return
   [ ! -L "$BIN_DIR/python$2" ] || rm -f "$BIN_DIR/python$2"
 }
+kiro_ide_cli() {  # Kiro's own CLI (the IDE's, not kiro-cli), as bin/task_hub.py ide_clis finds it. TASK_TEST_IDE_CLIS is for tests
+  if [ -n "${TASK_TEST_IDE_CLIS+x}" ]; then
+    printf '%s\n' "$TASK_TEST_IDE_CLIS" | tr ':' '\n' | while IFS= read -r c; do
+      [ "$(basename "$c")" = kiro ] && [ -f "$c" ] && { printf '%s' "$c"; break; }
+    done
+    return 0
+  fi
+  c=$(command -v kiro 2>/dev/null)
+  for c in "$c" /Applications/Kiro.app/Contents/Resources/app/bin/kiro "$HOME/Applications/Kiro.app/Contents/Resources/app/bin/kiro"; do
+    [ -n "$c" ] && [ -f "$c" ] && { printf '%s' "$c"; break; }
+  done
+}
+board_extension_version() {  # $1: that CLI. The board extension's version, or nothing
+  "$1" --list-extensions --show-versions 2>/dev/null </dev/null | sed -n 's/^jyoka\.task-hub-board@//Ip' | head -n 1
+}
+unkiro_extension() {  # $1: that CLI
+  "$1" --uninstall-extension jyoka.task-hub-board
+}
 unlaunchd() {  # $1: the plist. Stops task watch first
   domain=gui/$(id -u)
   ! launchctl print "$domain/$LAUNCHD_LABEL" >/dev/null 2>&1 || launchctl bootout "$domain/$LAUNCHD_LABEL" || return
@@ -118,6 +137,11 @@ for k in $KEYS; do
       uv=$(get installed.uv) || uv=$(command -v uv 2>/dev/null) || uv=
       [ -n "$uv" ] && [ -x "$uv" ] || continue
       remove "uv で入れた Python $v" unuv_python "$uv" "$v"
+      ;;
+    kiro-extension)  # the board extension, only when the installer put it there (the record) and it is still in Kiro
+      cli=$(kiro_ide_cli)
+      [ -n "$cli" ] && [ -n "$(board_extension_version "$cli")" ] || continue
+      remove "Kiro のボードの拡張(jyoka.task-hub-board)" unkiro_extension "$cli"
       ;;
     kiro-settings)  # a file of the user's that the installer changed one setting in: said, not removed
       settings=$v
@@ -174,9 +198,9 @@ for k in $KEYS; do
       fi
       remove "$(tilde "$v")" rm -f "$v"
       ;;
-    kiro-cli)
+    kiro-cli|kiro-cli-chat|kiro-cli-term)
       mine "$v" && [ -L "$v" ] || continue
-      target=$(get kiro-cli-target) || target=
+      target=$(get "$k-target") || target=
       if [ -z "$target" ] || [ "$(readlink "$v")" != "$target" ]; then
         echo "残しました: $(tilde "$v")(インストーラが作ったリンク先と確認できません)"
         continue
@@ -218,6 +242,6 @@ if [ "$failed" -gt 0 ]; then  # the manifest stays: run it again
   echo "次にすること: 消せなかったものの権限を確かめて、もう一度 sh kiro/uninstall.sh --yes を実行してください"
   exit 1
 fi
-rm -f "$MANIFEST" "$STATE_DIR/gh-login.pid" "$STATE_DIR/gh-login.log" "$STATE_DIR/gh-login.command" \
+rm -f "$MANIFEST" "$STATE_DIR/kiro-extension-seen" "$STATE_DIR/gh-login.pid" "$STATE_DIR/gh-login.log" "$STATE_DIR/gh-login.command" \
   "$STATE_DIR/kiro-login.command"
 echo "次にすること: Kiro を再起動してください(/task と /chief、フック、ワークフローが外れます)"

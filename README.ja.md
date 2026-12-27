@@ -71,7 +71,7 @@ flowchart LR
     <td width="50%" valign="top">
       <a href="docs/kiro-ide.md#10-ボードをサイドバーとステータスバーに出す拡張"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/media/kiro-board-dark.png"><img width="400" alt="Kiro のサイドバーのボード。理由の付いた Blocked の #14、判定 pass と押して開ける PR #1 のある In review の #12、実行中の #13。ステータスバーに「実行中1 レビュー待ち1 止まり1」" src="assets/media/kiro-board-light.png"></picture></a><br>
       <b>ボードを横に</b><br>
-      Claude Code のペイン、Kiro のサイドバー、<code>task list --watch</code> で、いつでも見える。
+      Claude Code のペイン、Kiro のサイドバー、<code>task list --watch</code> で、いつでも見える。Kiro のサイドバーからは、始める、承認する、差し戻すもできる。
     </td>
     <td width="50%" valign="top">
       <a href="docs/usage.md#見え方と手元に残るもの"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/media/list-dark.png"><img width="400" alt="ターミナルの task list。#12 Add a search box to the notes list が In review で判定は pass、#13 が In progress でエージェントが実行中、#14 が Blocked、#15 が Backlog。4 枚とも you/notes-app のカード" src="assets/media/list-light.png"></picture></a><br>
@@ -83,7 +83,7 @@ flowchart LR
 
 どの画像も、task-hub が架空のボードで自分で撮ったものです([docs/media.md](docs/media.md))。
 
-- **Ready の前に Goal を確かめる**: `task check <番号>` で、Goal とコードしか知らないエージェント([Goldfish](https://egm.dev/))が GO / NO-GO を出します([詳しく](docs/task-format.md#ready-の前の確かめtask-check))
+- **Ready の前に Goal を確かめる**: `task check <番号>` で、Goal とコードしか知らないエージェント([Goldfish](https://egm.dev/))が GO / NO-GO を出します。カードごとに決めるなら、Goal に `Readiness: require` の行を書きます([詳しく](docs/task-format.md#ready-の前の確かめtask-check))
 - **止まっても続きから**: クラッシュや再起動で止まった実行は 1 回だけ再開し、利用の上限で止まった実行は上限が戻るのを待ちます([詳しく](docs/operations.md#利用の上限で止まった))
 - **通知**: 見張らなくても、In review、Blocked、予算超えを、LLM を使わずに OS かスマートフォンに知らせます([詳しく](docs/notifications.md))
 - **マージキュー**: `task merge` で承認した PR を、base に追いつかせ、チェックを待ってマージします。1 つのリポジトリで 1 度に 1 本です([詳しく](docs/operations.md#マージキュー))
@@ -119,6 +119,7 @@ agent = claude
 ```
 
 実行は PR の前に、同じエージェントが新しいコンテキストでレビューします。外すときは `[runner]` に `reviewer = off` を書きます。
+カードごとに Goldfish のレビューにするなら、Goal に `Review: goldfish` の行を書きます([詳しく](docs/task-format.md#review-と-readinessカードごとの-goldfish))。
 差し戻しの後のレビューは、前の指摘と、その後に変わった所だけを確かめます。`re_review = full` なら PR の全部を読み直します
 ([詳しく](docs/task-format.md#差し戻しの後のレビューrunner-re_review))。
 文書だけを変えた PR は、Goal と差分だけを読む軽い確かめにします。`light_review = off` なら全部を読むレビューにします
@@ -175,7 +176,7 @@ Goal の書き方、タスクの分け方、前後関係、調べもののタス
 | `task new --title ... --repo owner/name --goal ...` | タスクを登録する(`--base`、`--agent`、`--research`、`--blocked-by 12,14`) |
 | `task start [<番号>] [--agent 名前]` | Backlog を承認する、Blocked を再実行する |
 | `task comment <番号> ("文" \| --file パス \| -)` | タスクの Issue に自分のコメントとして残す。次の実行が読む。ほかは何も変えない |
-| `task send-back <番号> ("文" \| --file パス \| -)` | 同じようにコメントしてから、そのコメントでカードをもう一度動かす(In review、wait for merge、Blocked から)。同じブランチと PR で続ける。マージキューにある PR は先にキューから出す([usage.md](docs/usage.md#差し戻すtask-commenttask-send-back)) |
+| `task send-back <番号> ("文" \| --file パス \| - \| --choice 番号 ["補足"])` | 同じようにコメントしてから、そのコメントでカードをもう一度動かす(In review、wait for merge、Blocked から)。同じブランチと PR で続ける。Blocked の質問に選択肢があれば `--choice 2` で番号だけで答えられる。マージキューにある PR は先にキューから出す([usage.md](docs/usage.md#差し戻すtask-commenttask-send-back)) |
 | `task watch` | Ready のカードを自動で始める(1 分ごと) |
 | `task intake` | スマートフォンから [ntfy](https://ntfy.sh) で送った文を Backlog のカードにする。In review の通知の Merge と Reject のボタンも受ける([operations.md](docs/operations.md#スマートフォンからカードを作るtask-intake)) |
 | `task check <番号> [--no-write]` | Ready の前に Goal を確かめる。GO / NO-GO を Issue と Project の Readiness 欄に書く(`[runner] readiness` の既定の `warn` は GO のないカードの開始を知らせ、`require` なら始めない) |
