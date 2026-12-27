@@ -41,8 +41,9 @@ MARK='task-hub: made by kiro/install.sh'
 STAGES="prereq python gh kiro_cli gh_login kiro_login task_hub board config kiro launchd slack_triage"
 # What the manifest records: "python" (the one ~/.local/bin/task uses) and, under "installed", what this script
 # put there (only that: an existing gh or Python is used, not recorded). Shell variable M_<key>, "_" for "-".
-MANIFEST_KEYS="uv uv_python gh git_credential kiro_cli kiro_cli_app task_hub task zprofile config kiro_skill_task
-  kiro_skill_chief kiro_steering kiro_hook kiro_workflow kiro_settings launchd slack_triage slack_triage_launchd"
+MANIFEST_KEYS="uv uv_python gh git_credential kiro_cli kiro_cli_chat kiro_cli_term kiro_cli_app task_hub task zprofile
+  config kiro_skill_task kiro_skill_chief kiro_steering kiro_hook kiro_workflow kiro_settings launchd slack_triage
+  slack_triage_launchd"
 COPY_KEYS="kiro_hook kiro_workflow"  # fingerprints of copies this installer owns, before updating or removing them
 
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -66,12 +67,14 @@ json() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'; }
 shquote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 
 load_manifest() {
-  M_python= M_kiro_cli_target=
+  M_python= M_kiro_cli_target= M_kiro_cli_chat_target= M_kiro_cli_term_target=
   for k in $MANIFEST_KEYS; do eval "M_$k="; done
   for k in $COPY_KEYS; do eval "H_$k="; done
   [ -f "$MANIFEST" ] || return 0
   M_python=$(plutil -extract python raw -o - "$MANIFEST" 2>/dev/null) || M_python=
   M_kiro_cli_target=$(plutil -extract kiro-cli-target raw -o - "$MANIFEST" 2>/dev/null) || M_kiro_cli_target=
+  M_kiro_cli_chat_target=$(plutil -extract kiro-cli-chat-target raw -o - "$MANIFEST" 2>/dev/null) || M_kiro_cli_chat_target=
+  M_kiro_cli_term_target=$(plutil -extract kiro-cli-term-target raw -o - "$MANIFEST" 2>/dev/null) || M_kiro_cli_term_target=
   for k in $MANIFEST_KEYS; do
     v=$(plutil -extract "installed.$(printf %s "$k" | tr _ -)" raw -o - "$MANIFEST" 2>/dev/null) || v=
     eval "M_$k=\$v"
@@ -87,6 +90,8 @@ write_manifest() {
     printf '{\n  "version": 1,\n'
     [ -n "$M_python" ] && printf '  "python": "%s",\n' "$(json "$M_python")"
     [ -n "$M_kiro_cli_target" ] && printf '  "kiro-cli-target": "%s",\n' "$(json "$M_kiro_cli_target")"
+    [ -n "$M_kiro_cli_chat_target" ] && printf '  "kiro-cli-chat-target": "%s",\n' "$(json "$M_kiro_cli_chat_target")"
+    [ -n "$M_kiro_cli_term_target" ] && printf '  "kiro-cli-term-target": "%s",\n' "$(json "$M_kiro_cli_term_target")"
     printf '  "installed": {'
     sep=
     for k in $MANIFEST_KEYS; do
@@ -268,10 +273,45 @@ stage_gh() {
 
 runs() { [ -x "$1" ] && "$1" --version >/dev/null 2>&1; }
 
+# kiro-cli runs kiro-cli-chat and kiro-cli-term from the folder of the path it was started by (~/.local/bin), not
+# from the app's: they are linked next to it, as the app itself does when it starts.
+link_kiro_cli_parts() {  # $1: the kiro-cli that ~/.local/bin/kiro-cli links to. Sets $parts to what it linked
+  parts=
+  for p in kiro-cli-chat kiro-cli-term; do
+    l=$BIN_DIR/$p t=$(dirname "$1")/$p k=$(printf %s "$p" | tr - _)
+    # none there, or one already linked to it or that runs, as for kiro-cli (the user's own stays theirs: not recorded,
+    # as in link_into)
+    [ -e "$t" ] && [ "$(readlink "$l")" != "$t" ] && ! runs "$l" || continue
+    eval "owned=\$M_$k target=\$M_${k}_target"
+    if { [ -e "$l" ] || [ -L "$l" ]; } && { [ ! -L "$l" ] || [ "$owned" != "$l" ] || [ -z "$target" ] \
+      || [ "$(readlink "$l")" != "$target" ]; }; then
+      die "$(tilde "$l") をこのインストーラのものと確認できないので書き換えていません" \
+        "それを確かめて別の場所に移してから、もう一度実行してください"
+    fi
+    ln -sfn "$t" "$l" || die "$(tilde "$l") を作れませんでした" "ホームの空き容量と権限を確かめて、もう一度実行してください"
+    eval "M_$k=\$l M_${k}_target=\$t"
+    write_manifest
+    parts="${parts:+${parts}、}$p"
+  done
+  runs "$BIN_DIR/kiro-cli-chat" \
+    || die "$(tilde "$BIN_DIR/kiro-cli-chat") がないか、動きません(kiro-cli のチャットに要ります)" \
+      "$(tilde "$(dirname "$1")") に kiro-cli-chat があるか確かめ、なければ Kiro CLI を入れ直してから、もう一度実行してください"
+}
+
 stage_kiro_cli() {
   label="4. kiro-cli"
   link=$BIN_DIR/kiro-cli
   if runs "$link"; then
+    if [ -L "$link" ]; then  # an earlier run's link (or the user's) may be there without the parts
+      found=$(readlink "$link")
+      case $found in /*) ;; *) found=$BIN_DIR/$found ;; esac
+      link_kiro_cli_parts "$found"
+      if [ -n "$parts" ]; then
+        changed=1
+        ok リンクしました "$(tilde "$BIN_DIR") の $parts → $(tilde "$(dirname "$found")")"
+        return
+      fi
+    fi
     ok 済み "$(tilde "$link")"
     return
   fi
@@ -336,11 +376,12 @@ print(urllib.parse.quote(p["download"]), p["sha256"], sep="\n")' "$work/kiro-man
     || die "$(tilde "$link") を作れませんでした" "ホームの空き容量と権限を確かめて、もう一度実行してください"
   M_kiro_cli=$link M_kiro_cli_target=$found
   write_manifest
+  link_kiro_cli_parts "$found"
   changed=1
   if [ "$how" = 入れました ]; then
-    ok "$how" "$(tilde "$KIRO_CLI_APP")、$(tilde "$link")。公式の手順ではありません"
+    ok "$how" "$(tilde "$KIRO_CLI_APP")、$(tilde "$link")${parts:+、$parts}。公式の手順ではありません"
   else
-    ok "$how" "$(tilde "$link") → $(tilde "$found")"
+    ok "$how" "$(tilde "$link") → $(tilde "$found")${parts:+。同じ場所の $parts も}"
   fi
 }
 

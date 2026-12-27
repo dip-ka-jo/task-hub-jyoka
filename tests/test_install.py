@@ -5,7 +5,7 @@
 - task-hub is cloned from a local bare repo (TASK_INSTALL_REPO), whose bin/task only prints its arguments.
 - PATH has a fake bin folder first, then only the system folders (no Homebrew, pyenv, ...). The fakes:
   xcode-select (points to a folder whose usr/bin/git is the real git), scutil (no proxy), open (logs what it opens),
-  kiro-cli (logged in while the file kiro-logged-in exists), hdiutil (a "disk image" is a tar), codesign,
+  kiro-cli (logged in while the file kiro-logged-in exists) with its kiro-cli-chat and kiro-cli-term, hdiutil (a "disk image" is a tar), codesign,
   launchctl (never the real one: it logs, and keeps "loaded" in a file), security (no keychain), and per test python3 / gh.
   For slack-triage/hotkey/build.sh: xcrun (finds the fake swiftc while it is there), swiftc (the "program" it builds is
   a script that exits 2 when run without arguments, as the real one does, with its source in it) and lipo.
@@ -44,6 +44,7 @@ KIRO_SETTINGS = "Library/Application Support/Kiro/User/settings.json"
 PLIST = "Library/LaunchAgents/com.task-hub.watch.plist"
 ST_PLIST = "Library/LaunchAgents/com.task-hub.slack-triage.plist"
 KIRO_CLI_VERSION = "2.26.1"
+KIRO_CLI_PARTS = ["kiro-cli-chat", "kiro-cli-term"]  # next to kiro-cli, run by it from the folder of its link
 GH_TAG, UV_TAG = "v2.0.0", "0.9.0"
 SYSTEM_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
 ZPROFILE_LINE = 'export PATH="$HOME/.local/bin:$PATH"'
@@ -332,6 +333,8 @@ class InstallTest(unittest.TestCase):
         self.kiro_logged_in = root / "kiro-logged-in"
         self.kiro_logged_in.touch()
         self.script("kiro-cli", self.fake_kiro_cli("on PATH"))
+        for part in KIRO_CLI_PARTS:
+            self.script(part, self.fake_kiro_cli_part(part))
         self.applications = root / "Applications"
         self.hdiutil_calls, self.codesign_calls = root / "hdiutil-calls.txt", root / "codesign-calls.txt"
         self.script("hdiutil", f'#!/bin/sh\necho "$*" >> "{self.hdiutil_calls}"\nfor a; do last=$a; done\n'
@@ -458,10 +461,14 @@ class InstallTest(unittest.TestCase):
                 f'  whoami) [ -e "{self.kiro_logged_in}" ] && exit 0; echo "Not logged in" >&2; exit 1 ;;\n'
                 '  *) exit 2 ;;\nesac\n')
 
+    def fake_kiro_cli_part(self, name):
+        return f'#!/bin/sh\n[ "$1" = --version ] && echo "{name} {KIRO_CLI_VERSION}"\n'
+
     def publish_kiro_cli(self, sha=None):
         """The manifest.json of prod.download.cli.kiro.dev (its form on 2026-10-02), and a "DMG" (a tar for the fake
         hdiutil) with Kiro CLI.app in it."""
         dmg = tar_bytes({"Kiro CLI.app/Contents/MacOS/kiro-cli": self.fake_kiro_cli("from the DMG"),
+                         **{f"Kiro CLI.app/Contents/MacOS/{p}": self.fake_kiro_cli_part(p) for p in KIRO_CLI_PARTS},
                          "Kiro CLI.app/Contents/Info.plist": "<plist/>\n"})
         base = "/kiro/stable"
         self.server.files[f"{base}/latest/manifest.json"] = json.dumps({"version": KIRO_CLI_VERSION, "packages": [
@@ -619,7 +626,8 @@ class InstallTest(unittest.TestCase):
                                             "private の alice/tasks、Project alice/1、") for line in lines), lines)
         self.assertTrue(any(line.startswith("8. 設定: 作りました(~/.config/task-hub/config.ini。task list で確かめました)")
                             for line in lines), lines)
-        self.assertIn(f"4. kiro-cli: リンクしました(~/.local/bin/kiro-cli → {self.fakebin}/kiro-cli)", lines)
+        self.assertIn(f"4. kiro-cli: リンクしました(~/.local/bin/kiro-cli → {self.fakebin}/kiro-cli。"
+                      "同じ場所の kiro-cli-chat、kiro-cli-term も)", lines)
         self.assertTrue(any(line.startswith("9. Kiro との連携: 入れました(") and "Kiro を再起動すると読み込まれます" in line
                             for line in lines), lines)
         self.assertIn("10. 常駐: 飛ばしました(任意です。task watch を launchd で動かすときは --with-launchd を付けて実行します)",
@@ -649,8 +657,12 @@ class InstallTest(unittest.TestCase):
         self.assertEqual(self.manifest(), {
             "version": 1, "python": python,
             "kiro-cli-target": str(self.fakebin / "kiro-cli"),
+            "kiro-cli-chat-target": str(self.fakebin / "kiro-cli-chat"),
+            "kiro-cli-term-target": str(self.fakebin / "kiro-cli-term"),
             "installed": {"uv": str(local / "bin/uv"), "uv-python": "3.12", "gh": str(local / "bin/gh"),
                           "git-credential": str(local / "bin/gh"), "kiro-cli": str(local / "bin/kiro-cli"),
+                          "kiro-cli-chat": str(local / "bin/kiro-cli-chat"),
+                          "kiro-cli-term": str(local / "bin/kiro-cli-term"),
                           "task-hub": str(local / "lib/task-hub"), "task": str(wrapper), "zprofile": ZPROFILE_LINE,
                           "config": str(self.home / ".config/task-hub/config.ini"),
                           "kiro-skill-task": str(self.home / ".kiro/skills/task"),
@@ -1254,10 +1266,15 @@ class InstallTest(unittest.TestCase):
                 cli.parent.mkdir(parents=True)
                 cli.write_text(self.fake_kiro_cli("in an app"))
                 cli.chmod(0o755)
+                for part in KIRO_CLI_PARTS:
+                    (cli.parent / part).write_text(self.fake_kiro_cli_part(part))
+                    (cli.parent / part).chmod(0o755)
                 lines = self.install()
-                self.assertIn(f"4. kiro-cli: リンクしました(~/.local/bin/kiro-cli → {cli})".replace(str(self.home), "~"),
-                              lines)
+                self.assertIn(f"4. kiro-cli: リンクしました(~/.local/bin/kiro-cli → {cli}。同じ場所の kiro-cli-chat、"
+                              "kiro-cli-term も)".replace(str(self.home), "~"), lines)
                 self.assertEqual(os.readlink(self.home / ".local/bin/kiro-cli"), str(cli))
+                for part in KIRO_CLI_PARTS:
+                    self.assertEqual(os.readlink(self.home / ".local/bin" / part), str(cli.parent / part))
                 self.assertNotIn("kiro-cli-app", self.manifest()["installed"], "the app was there: not ours")
                 self.assertFalse(self.hdiutil_calls.exists())
                 shutil.rmtree(where / "Kiro CLI.app")  # the link breaks: the next one is found
@@ -1269,8 +1286,8 @@ class InstallTest(unittest.TestCase):
         app = self.home / "Applications/Kiro CLI.app"
         self.assertIn("4. kiro-cli: Kiro CLI を取っています(公式の手順ではありません: 公式のスクリプトは管理者権限の要る "
                       "/Applications に入れるため)…", lines)
-        self.assertIn("4. kiro-cli: 入れました(~/Applications/Kiro CLI.app、~/.local/bin/kiro-cli。公式の手順ではありません)",
-                      lines)
+        self.assertIn("4. kiro-cli: 入れました(~/Applications/Kiro CLI.app、~/.local/bin/kiro-cli、kiro-cli-chat、"
+                      "kiro-cli-term。公式の手順ではありません)", lines)
         self.assertIn(f"/kiro/stable/{KIRO_CLI_VERSION}/Kiro%20CLI.dmg", self.downloads())
         attach, detach = self.hdiutil_calls.read_text().splitlines()
         self.assertTrue(attach.startswith("attach -readonly -nobrowse -noautoopen -mountpoint "), attach)
@@ -1284,6 +1301,8 @@ class InstallTest(unittest.TestCase):
         self.assertFalse((self.home / "Applications/.Kiro CLI.app.tmp").exists())
         self.assertEqual(self.manifest()["installed"]["kiro-cli-app"], str(app))
         self.assertEqual(self.manifest()["installed"]["kiro-cli"], str(self.home / ".local/bin/kiro-cli"))
+        for part in KIRO_CLI_PARTS:
+            self.assertEqual(os.readlink(self.home / ".local/bin" / part), str(app / "Contents/MacOS" / part))
         self.assertIn("5. kiro-cli のログイン: 済み", lines)
         # again: nothing downloaded
         self.server.log[:] = []
@@ -1314,6 +1333,67 @@ class InstallTest(unittest.TestCase):
                     self.assertEqual(self.hdiutil_calls.read_text().splitlines()[-1].split()[:2], ["detach", "-quiet"])
                 if case == "mount":
                     self.assertIn("情シスに、Kiro CLI を /Applications に入れてもらってから", lines[-1])
+
+    def test_links_kiro_cli_chat_and_term_next_to_kiro_cli_and_uninstall_removes_them(self):
+        # kiro-cli runs them from the folder of its link: without them there, `kiro-cli chat` stops (issue #47)
+        self.use_python3()
+        self.install()
+        bindir = self.home / ".local/bin"
+        for name in ["kiro-cli", *KIRO_CLI_PARTS]:
+            self.assertEqual(os.readlink(bindir / name), str(self.fakebin / name))
+            self.assertEqual(self.manifest()["installed"][name], str(bindir / name))
+            self.assertEqual(self.manifest()[f"{name}-target"], str(self.fakebin / name))
+        out = subprocess.run([str(bindir / "kiro-cli-chat"), "--version"], capture_output=True, text=True)
+        self.assertEqual(out.stdout, f"kiro-cli-chat {KIRO_CLI_VERSION}\n")
+        lines = self.uninstall(yes=True)
+        for name in ["kiro-cli", *KIRO_CLI_PARTS]:
+            self.assertIn(f"消しました: ~/.local/bin/{name}(リンク)", lines)
+            self.assertFalse(os.path.lexists(bindir / name))
+
+    def test_an_earlier_install_with_only_the_kiro_cli_link_gets_kiro_cli_chat_and_term(self):
+        self.use_python3()
+        self.install()
+        bindir = self.home / ".local/bin"
+        data = self.manifest()  # as an install before them left it
+        for part in KIRO_CLI_PARTS:
+            (bindir / part).unlink()
+            data["installed"].pop(part)
+            data.pop(f"{part}-target")
+        (self.home / ".local/state/task-hub/install-manifest.json").write_text(json.dumps(data))
+        lines = self.install()
+        self.assertIn(f"4. kiro-cli: リンクしました(~/.local/bin の kiro-cli-chat、kiro-cli-term → {self.fakebin})", lines)
+        for part in KIRO_CLI_PARTS:
+            self.assertEqual(os.readlink(bindir / part), str(self.fakebin / part))
+            self.assertEqual(self.manifest()["installed"][part], str(bindir / part))
+        self.assertIn("4. kiro-cli: 済み(~/.local/bin/kiro-cli)", self.install())
+
+    def test_keeps_kiro_cli_part_links_of_the_users_own(self):
+        self.use_python3()
+        bindir = self.home / ".local/bin"
+        bindir.mkdir(parents=True)
+        with self.subTest("one to the same kiro-cli-chat: used, and left at uninstall"):
+            (bindir / "kiro-cli-chat").symlink_to(self.fakebin / "kiro-cli-chat")
+            lines = self.install()
+            self.assertIn(f"4. kiro-cli: リンクしました(~/.local/bin/kiro-cli → {self.fakebin}/kiro-cli。"
+                          "同じ場所の kiro-cli-term も)", lines)
+            self.assertNotIn("kiro-cli-chat", self.manifest()["installed"])
+            self.uninstall(yes=True)
+            self.assertEqual(os.readlink(bindir / "kiro-cli-chat"), str(self.fakebin / "kiro-cli-chat"))
+            self.assertFalse(os.path.lexists(bindir / "kiro-cli-term"))
+        with self.subTest("one to elsewhere that does not run: not rewritten"):
+            (bindir / "kiro-cli-term").symlink_to(self.home / "old/kiro-cli-term")
+            lines = self.install(code=1)
+            self.assertEqual(lines[-2], "4. kiro-cli: 止まりました。~/.local/bin/kiro-cli-term をこのインストーラのものと"
+                                        "確認できないので書き換えていません")
+            self.assertEqual(os.readlink(bindir / "kiro-cli-term"), str(self.home / "old/kiro-cli-term"))
+
+    def test_stops_when_there_is_no_kiro_cli_chat_next_to_kiro_cli(self):
+        self.use_python3()
+        (self.fakebin / "kiro-cli-chat").unlink()
+        lines = self.install(code=1)
+        self.assertEqual(lines[-2], "4. kiro-cli: 止まりました。~/.local/bin/kiro-cli-chat がないか、動きません"
+                                    "(kiro-cli のチャットに要ります)")
+        self.assertFalse((self.home / ".local/lib/task-hub").exists(), "later stages do not run")
 
     def test_links_skills_and_steering_and_copies_hooks_and_workflows(self):
         self.use_python3()
@@ -1586,6 +1666,15 @@ class InstallTest(unittest.TestCase):
         lines = self.doctor(1)
         i = lines.index("× 9. Kiro との連携: Workflows が有効になっていません")
         self.assertIn("「Enable Workflows」", lines[i + 1])
+
+    def test_doctor_names_a_missing_kiro_cli_chat(self):
+        self.use_python3()
+        self.install()
+        (self.home / ".local/bin/kiro-cli-chat").unlink()
+        lines = self.doctor(1)
+        self.assertEqual([n for n, m in self.marks(lines).items() if m == "×"], ["4. kiro-cli"])
+        i = lines.index("× 4. kiro-cli: ~/.local/bin/kiro-cli-chat がないか、動きません(kiro-cli のチャットに要ります)")
+        self.assertTrue(lines[i + 1].startswith("    → sh kiro/install.sh を実行してください"), lines[i + 1])
 
     def by_hand(self):
         """What docs/setup.md's manual steps leave (the board and config.ini as the installer makes them):

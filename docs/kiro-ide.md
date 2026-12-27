@@ -28,7 +28,7 @@ GitHub 側の準備(タスク用リポジトリ、Project の Status と欄)と�
 | 1. 前提の確認 | macOS、CPU、git(無ければ情シスへの依頼文で止まる)、GitHub に届くか、システム設定のプロキシ | 1 章 |
 | 2. Python | 3.10 以上が無ければ uv を入れ、uv で Python 3.12 を取る | 1 章 |
 | 3. gh | 無ければ GitHub Releases の zip をチェックサムで確かめて `~/.local/bin` に置く | 1 章 |
-| 4. kiro-cli | あるものを `~/.local/bin/kiro-cli` にリンク。無ければ公式の DMG を `~/Applications` に展開する(**公式の手順ではありません**。公式のスクリプトは管理者権限の要る `/Applications` に入れます) | 1 章 |
+| 4. kiro-cli | あるものを `~/.local/bin/kiro-cli` にリンク(同じ場所の `kiro-cli-chat` と `kiro-cli-term` も。kiro-cli はこれらをリンクの置き場所で探します)。無ければ公式の DMG を `~/Applications` に展開する(**公式の手順ではありません**。公式のスクリプトは管理者権限の要る `/Applications` に入れます) | 1 章 |
 | 5. ログイン | gh と kiro-cli(開いたターミナルの案内に沿ってブラウザで承認。git にも gh のログインを使わせる)。ここで止まり、本人がログインしてからもう一度実行する。task-hub は private なので、clone より前に行う | 1 章 |
 | 6. task-hub 本体 | `~/.local/lib/task-hub` に clone し(配布する版、つまり v0.12.0 以上で一番新しいリリースのタグ。2 回目からは新しいタグがあれば切り替える)、`~/.local/bin/task`(その Python で動かす wrapper)と `~/.zprofile` の PATH | 1 章、9 章 |
 | 7. ボード | `<you>/tasks`(private)と Project「task-hub」を作り、Status と欄をそろえる | [setup.md](setup.md#github-側の準備1-回だけ) |
@@ -54,8 +54,8 @@ GitHub 側の準備(タスク用リポジトリ、Project の Status と欄)と�
   コピーの内容は SHA-256 で記録し、再インストールによる更新にも同じ確認を使います。手動で作ったスキルのリンクは
   新たな削除対象にしません。旧版の記録に SHA-256 がないコピーは、更新前の配布ファイルと完全に同じときに
   識別情報を補ってから更新します。異なるコピーは自動で更新・削除できないため、内容を確認して別の場所に移してから
-  再実行してください。kiro-cli のリンクも作成時のリンク先を記録し、付け替えられたものは残します。旧版の記録に
-  リンク先がない kiro-cli のリンクは、自動削除せず残します。
+  再実行してください。kiro-cli のリンク(`kiro-cli-chat`、`kiro-cli-term` も)も作成時のリンク先を記録し、
+  付け替えられたものは残します。旧版の記録にリンク先がない kiro-cli のリンクは、自動削除せず残します。
 - Kiro のチャットで「セットアップして」と言ったときにこれらを実行させる約束は、リポジトリの
   `.kiro/steering/setup.md` にあります(`inclusion: auto`。セットアップの話のときだけ読み込まれます)。
 

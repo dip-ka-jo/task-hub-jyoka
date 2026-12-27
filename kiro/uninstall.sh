@@ -18,7 +18,8 @@ MARK='task-hub: made by kiro/install.sh'
 # The order things are removed in: launchd first (it runs task watch, and the key of Slack triage), then Kiro's files,
 # then what they use; uv last, after the Python it installed.
 KEYS="launchd slack-triage-launchd slack-triage kiro-hook kiro-workflow kiro-steering kiro-skill-task kiro-skill-chief
-  kiro-settings config zprofile task task-hub kiro-cli kiro-cli-app git-credential gh uv-python uv"
+  kiro-settings config zprofile task task-hub kiro-cli kiro-cli-chat kiro-cli-term kiro-cli-app git-credential gh uv-python
+  uv"
 
 yes=
 for a in "$@"; do
@@ -174,9 +175,9 @@ for k in $KEYS; do
       fi
       remove "$(tilde "$v")" rm -f "$v"
       ;;
-    kiro-cli)
+    kiro-cli|kiro-cli-chat|kiro-cli-term)
       mine "$v" && [ -L "$v" ] || continue
-      target=$(get kiro-cli-target) || target=
+      target=$(get "$k-target") || target=
       if [ -z "$target" ] || [ "$(readlink "$v")" != "$target" ]; then
         echo "残しました: $(tilde "$v")(インストーラが作ったリンク先と確認できません)"
         continue

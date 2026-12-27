@@ -113,9 +113,12 @@ if [ -L "$BIN_DIR/task" ] && t=$(resolve "$BIN_DIR/task"); then
   case $t in */bin/task) [ -d "${t%/bin/task}/.git" ] && clone=${t%/bin/task} by_hand=1 ;; esac
 fi
 
-# 4. kiro-cli: the installer's link, else one on PATH that runs
+# 4. kiro-cli: the installer's link (with kiro-cli-chat next to it, which kiro-cli runs from there), else one on PATH
+# that runs
 label="4. kiro-cli"
-if runs "$BIN_DIR/kiro-cli"; then
+if runs "$BIN_DIR/kiro-cli" && [ -L "$BIN_DIR/kiro-cli" ] && ! runs "$BIN_DIR/kiro-cli-chat"; then
+  ng "$(tilde "$BIN_DIR/kiro-cli-chat") がないか、動きません(kiro-cli のチャットに要ります)" "$INSTALL"
+elif runs "$BIN_DIR/kiro-cli"; then
   ok "$(tilde "$BIN_DIR/kiro-cli")"
 elif k=$(PATH=$orig_path; command -v kiro-cli 2>/dev/null) && runs "$k"; then
   ok "$(tilde "$k")"
