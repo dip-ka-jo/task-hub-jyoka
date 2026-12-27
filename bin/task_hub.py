@@ -126,7 +126,9 @@ WATCH_SECONDS = 60
 # "autopilot": a card [autopilot] moved to Ready or queued for merge in the human's place;
 # "over budget": a run used more than its budget (over_budget)
 NOTIFY_EVENTS = "In review, Blocked, replan, Done, slow, update, conflict, autopilot, over budget, agent fallback"
-ALWAYS_NOTIFY = {"reverted"}  # the merge queue undid a merge that turned the base red: told whatever [notify] events says
+# told whatever [notify] events says: the merge queue undid a merge that turned the base red, or could not learn
+# whether a merge did, since GitHub had no runner for the base's CI
+ALWAYS_NOTIFY = {"reverted", "base-unchecked"}
 # a line of the Goal that keeps [autopilot] off this one card, both its start and its merge (a note, a PRD, a step
 # only a human can do). Also as a list item, in emphasis or code, with a period: a miss would start the card.
 # Patterns like this one are kept as strings for re.search and the like, which compile one the first time it is used
@@ -180,6 +182,7 @@ SANDBOX_GROUP = "task-agents"  # what workenv_setting's setup_agent_user.sh give
 RULES_FILE = ".claude/settings.local.json"  # the Goal's Rules, as Claude Code permissions (docs/task-format.md)
 RULE_LEVELS = {"can": "allow", "ask": "ask", "never": "deny"}
 CI_MINUTES = 60  # [merge] ci_minutes by default: how long the merge queue waits for a PR's checks before it blocks the card
+NO_RUNNER_RERUNS = 3  # how often a GitHub Actions run no runner took is run again before the human is told
 MERGE_RERUNS = 1  # [merge] rerun by default: how often the merge queue runs a commit's failed checks again (0 or 1)
 
 WORKER_PROMPT = BIN.parent.parent / "worker" / "PROMPT.md"
@@ -1624,7 +1627,7 @@ def notify(e):
         return
     title, body = notification(e)
     if herdr_available():
-        sound = "request" if e["event"] in (BLOCKED, "replan", "slow", "conflict", "reverted") else "done"
+        sound = "request" if e["event"] in (BLOCKED, "replan", "slow", "conflict", *ALWAYS_NOTIFY) else "done"
         cmd = ["herdr", "notification", "show", title, "--body", body, "--sound", sound]
     elif shutil.which("osascript"):  # arguments, not a script built from the text: no quoting to get wrong
         cmd = ["osascript", "-e", "on run argv", "-e", "display notification (item 2 of argv) with title (item 1 of argv)",
@@ -1632,8 +1635,8 @@ def notify(e):
     elif WINDOWS:  # a toast from Windows PowerShell (5.1, which loads WinRT types); the text goes in as variables
         cmd = ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", WINDOWS_TOAST]
     elif shutil.which("notify-send"):  # Linux without herdr
-        cmd = ["notify-send", "--app-name=task-hub", "--urgency", "critical" if e["event"] in (BLOCKED, "replan", "reverted")
-               else "normal", title, body]
+        cmd = ["notify-send", "--app-name=task-hub", "--urgency",
+               "critical" if e["event"] in (BLOCKED, "replan", *ALWAYS_NOTIFY) else "normal", title, body]
     else:
         cmd = None
     if cmd:
@@ -1673,8 +1676,8 @@ def ntfy_post(e, title, body):
     pr = e.get("pr") or (e.get("digest") or {}).get("pr")
     click = pr or (f"https://github.com/{issues}/issues/{e['id']}"
                    if e.get("id") and re.fullmatch(r"[\w.-]+/[\w.-]+", issues) else "")
-    post = ntfy_message(title, body, 5 if e["event"] == "reverted" else 4 if e["event"] in (BLOCKED, "replan") else 3,
-                        click)
+    priority = 5 if e["event"] == "reverted" else 4 if e["event"] in (BLOCKED, "replan", "base-unchecked") else 3
+    post = ntfy_message(title, body, priority, click)
     if post and e["event"] == IN_REVIEW and pr and e.get("sha") and e.get("id"):
         try:
             actions = review_actions(e["id"], pr, e["sha"])
@@ -5849,8 +5852,9 @@ def merge_config():
 
 
 def read_queue():
-    """The queue's entries: {id, repo, pr, queued, step, since, fixed, ci_wait, rerun}; none when the file is missing.
-    rerun: {sha, checks: [{name, link}]}, the commit whose failed checks the queue ran again, and those checks."""
+    """The queue's entries: {id, repo, pr, queued, step, since, fixed, ci_wait, rerun, no_runner}; none when the file
+    is missing. rerun: {sha, checks: [{name, link}]}, the commit whose failed checks the queue ran again, and those
+    checks. no_runner: the cancelled checks that never got a runner (no_runner_of)."""
     q = read_json(MERGE_QUEUE).get("queue")
     return [e for e in q if isinstance(e, dict) and e.get("id") and e.get("pr")] if isinstance(q, list) else []
 
@@ -6179,6 +6183,48 @@ def rerun_of(e):
     return e["rerun"] if isinstance(e.get("rerun"), dict) else {}
 
 
+def no_runner_of(x):
+    """What a queue entry or a watched merge knows of the checks no runner took: {read: {key: whether it got no runner},
+    rerun: [the keys run again], runs: {run id: how often}}. key: a PR check's link, or a base run's id/attempt."""
+    kept = x["no_runner"] if isinstance(x.get("no_runner"), dict) else {}
+    return {"read": {}, "rerun": [], "runs": {}, **kept}
+
+
+def got_no_runner(x, key, read, in_time, save):
+    """Whether what key names never ran, for want of a runner: read() asks GitHub, once per key. While GitHub does
+    not answer, the caller's step is done again at the next check; past its time, it counts as the failure it looks
+    like."""
+    known = no_runner_of(x)
+    if key not in known["read"]:
+        try:
+            answer = bool(read())
+        except RuntimeError:
+            if in_time:
+                raise
+            return False
+        save(no_runner={**known, "read": {**known["read"], key: answer}})
+    return no_runner_of(x)["read"][key]
+
+
+def ran_again(x, keys, ids):
+    """x's no_runner once the runs ids, which keys name, were run again; and how often that makes, at most."""
+    known = no_runner_of(x)
+    runs = {**known["runs"], **{i: known["runs"].get(i, 0) + 1 for i in ids}}
+    return {**known, "rerun": known["rerun"] + keys, "runs": runs}, max(runs[i] for i in ids)
+
+
+def merge_rerun(repo, ids):
+    """Run the failed (and cancelled) jobs of these Actions runs again; "" when GitHub took them all, else why not."""
+    for run_id in ids:
+        try:
+            r = run(GH, "run", "rerun", run_id, "--failed", "--repo", repo, timeout=NET_SECONDS)
+        except FileNotFoundError:
+            raise RuntimeError(f"gh not found ({GH})") from None
+        if r.returncode != 0:  # no permission, a run too old
+            return f"rerun failed: {git_said(r)}"
+    return ""
+
+
 ACTIONS_RUN = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/actions/runs/(\d+)")
 ACTIONS_JOB = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/actions/runs/\d+/jobs?/(\d+)")
 # a failed test's line in a job's log: tests/run.py's `failed: <id>`, unittest's `FAIL: name (id)` (ERROR too),
@@ -6190,10 +6236,71 @@ LOG_STAMP = re.compile(r"^\d{4}-\d\d-\d\dT[\d:.]+Z ")  # GitHub's time at the st
 FAILED_TESTS_KEPT = 20  # per rerun: more failed at once is a broken change, not a flaky test
 
 
+def no_runner_check(e, c, in_time):
+    """Whether a PR's cancelled check never got a runner. GitHub's annotation says so; its job alone does not: one a
+    newer run cancelled while it was queued (`concurrency`) has no steps and no runner either."""
+    link = c.get("link") or ""
+    if c.get("bucket") != "cancel" or not (m := ACTIONS_JOB.match(link)):
+        return False
+    return got_no_runner(e, link, lambda: any(
+        "not acquired by Runner" in (a.get("message") or "")
+        for a in gh_json("api", f"repos/{e['repo']}/check-runs/{m[1]}/annotations") or []),
+        in_time, lambda **changes: queue_set(e, **changes))
+
+
+def rerun_waits(t, e, pr, settings, ids, checks, in_time, said):
+    """What the queue does now when the runs ids cannot be run again yet: GitHub refuses while one of a run's jobs
+    still runs. None when they can. checks: all that merge_ci read."""
+    if settings["required"]:  # the jobs that are not required run in the same runs: read them too
+        checks = pr_checks(e["pr"], False)
+    pending = [c.get("name") or "?" for c in checks if c.get("bucket") == "pending"
+               and (m := ACTIONS_RUN.match(c.get("link") or "")) and m[1] in ids]
+    if not pending:
+        return None
+    if not in_time:
+        return merge_block(t, e, f"its checks did not finish in {settings['ci_seconds'] // 60} min: "
+                                 f"{', '.join(pending)}; {said}")
+    ci_wait(t, e, pr, f"waiting for {', '.join(pending)}")
+    return f"waiting for {', '.join(pending)} before running the failed checks again"
+
+
+def ci_no_runner(t, e, pr, settings, stalled, checks, in_time):
+    """Checks no runner took: they say nothing about the PR, so run them again whatever [merge] rerun says, up to
+    NO_RUNNER_RERUNS times per run; then block, for the human to look at GitHub's runners."""
+    known, sha = no_runner_of(e), pr["headRefOid"]
+    names = ", ".join(c.get("name") or "?" for c in stalled)
+    links = ", ".join(c["link"] for c in stalled[:3])
+    fresh = [c["link"] for c in stalled if c["link"] not in known["rerun"]]
+    if not fresh:  # GitHub still lists the results that were run again
+        if in_time:
+            return "waiting for its checks to run again (GitHub had no runner)"
+        return merge_block(t, e, f"GitHub had no runner for {names}, and it did not run again in "
+                                 f"{settings['ci_seconds'] // 60} min: {links}")
+    ids = list(dict.fromkeys(ACTIONS_RUN.match(link)[1] for link in fresh))
+    if any(known["runs"].get(i, 0) >= NO_RUNNER_RERUNS for i in ids):
+        return merge_block(t, e, f"GitHub had no runner for {names}, {NO_RUNNER_RERUNS} reruns included; "
+                                 f"it never ran: {links}")
+    said = f"GitHub had no runner for {names}: {links}"
+    if waits := rerun_waits(t, e, pr, settings, ids, checks, in_time, said):
+        return waits
+    if why := merge_rerun(e["repo"], ids):
+        return merge_block(t, e, f"{said}; {why}")
+    known, times = ran_again(e, fresh, ids)
+    queue_set(e, no_runner=known, since=now())  # the new attempt gets its own ci_minutes
+    again = f"running it again ({times} of {NO_RUNNER_RERUNS})"
+    emit(t, "no-runner", pr=e["pr"], sha=sha, reason=f"GitHub had no runner for {names} on {sha[:7]}; {again}")
+    return f"GitHub had no runner for {names}; {again}"
+
+
 def ci_failed(t, e, pr, settings, failed, checks, in_time):
     """Some of the PR's checks failed. The first time on a commit ([merge] rerun = 1), run the failed jobs of their
     GitHub Actions runs again and keep waiting: a flaky test should not stop the queue. Failed on that commit
-    again, or not rerunnable: block. checks: all that merge_ci read, failed among them."""
+    again, or not rerunnable: block. A cancelled check that never got a runner is no failure (ci_no_runner); a real
+    one next to it is handled first. checks: all that merge_ci read, failed among them."""
+    stalled = [c for c in failed if no_runner_check(e, c, in_time)]
+    failed = [c for c in failed if c not in stalled]
+    if not failed:
+        return ci_no_runner(t, e, pr, settings, stalled, checks, in_time)
     sha, rerun = pr["headRefOid"], rerun_of(e)
     said = lambda twice=(): "; ".join(f"check {c.get('name') or '?'} failed{' twice' if c.get('name') in twice else ''}"
                                       f": {c.get('link') or e['pr']}" for c in failed[:3])
@@ -6218,24 +6325,10 @@ def ci_failed(t, e, pr, settings, failed, checks, in_time):
     if not all(runs):  # a check from outside GitHub Actions: nothing the queue can run again
         return merge_block(t, e, said())
     ids = list(dict.fromkeys(m[1] for m in runs))
-    if settings["required"]:  # the jobs that are not required run in the same runs: read them too
-        checks = pr_checks(e["pr"], False)
-    # GitHub cannot run a workflow run again while one of its jobs still runs: wait for those first
-    pending = [c.get("name") or "?" for c in checks if c.get("bucket") == "pending"
-               and (m := ACTIONS_RUN.match(c.get("link") or "")) and m[1] in ids]
-    if pending and not in_time:
-        return merge_block(t, e, f"its checks did not finish in {settings['ci_seconds'] // 60} min: "
-                                 f"{', '.join(pending)}; {said()}")
-    if pending:
-        ci_wait(t, e, pr, f"waiting for {', '.join(pending)}")
-        return f"waiting for {', '.join(pending)} before running the failed checks again"
-    for run_id in ids:
-        try:
-            r = run(GH, "run", "rerun", run_id, "--failed", "--repo", e["repo"], timeout=NET_SECONDS)
-        except FileNotFoundError:
-            raise RuntimeError(f"gh not found ({GH})") from None
-        if r.returncode != 0:  # no permission, a run too old: blocked, as without rerun
-            return merge_block(t, e, f"{said()}; rerun failed: {git_said(r)}")
+    if waits := rerun_waits(t, e, pr, settings, ids, checks, in_time, said()):
+        return waits
+    if why := merge_rerun(e["repo"], ids):  # blocked, as without rerun
+        return merge_block(t, e, f"{said()}; {why}")
     queue_set(e, rerun={"sha": sha, "checks": [{"name": c.get("name"), "link": c.get("link")} for c in failed]},
               since=now())  # the new attempt gets its own ci_minutes
     names = ", ".join(c.get("name") or "?" for c in failed)
@@ -6320,7 +6413,34 @@ def watch_merge(t, e, pr):
 def commit_runs(repo, sha):
     """The GitHub Actions runs of one commit, newest first."""
     return gh_json("run", "list", "--repo", repo, "--commit", sha, "--limit", "50",
-                   "--json", "databaseId,workflowName,status,conclusion,url,headSha") or []
+                   "--json", "databaseId,attempt,workflowName,status,conclusion,url,headSha") or []
+
+
+def run_key(r):
+    return f"{r.get('databaseId')}/{r.get('attempt') or 1}"
+
+
+def workflow_names(runs):
+    return ", ".join(r.get("workflowName") or "?" for r in runs)
+
+
+def watch_set(w, **changes):
+    w.update(changes)
+    change_merge_state(lambda s: [x.update(changes) for x in s["watch"]
+                                  if x["id"] == w["id"] and x.get("since") == w.get("since")])
+
+
+def no_runner_run(w, r, in_time):
+    """Whether a run that looks failed only failed to get a runner: GitHub then calls the run a `failure` and its job
+    `cancelled`, with no steps and no runner. (A run that `concurrency` cancelled is itself `cancelled`, so it is
+    never asked about.) A job that did run and fail makes the run a real failure."""
+    def read():
+        jobs = (gh_json("api", f"repos/{w['repo']}/actions/runs/{run_key(r).replace('/', '/attempts/')}/jobs?per_page=100")
+                or {}).get("jobs") or []
+        return any(j.get("conclusion") == "cancelled" and not j.get("steps") and not j.get("runner_name")
+                   for j in jobs) and not any(j.get("conclusion") in CI_FAILED for j in jobs)
+    return r.get("conclusion") == "failure" and got_no_runner(w, run_key(r), read, in_time,
+                                                              lambda **changes: watch_set(w, **changes))
 
 
 def ci_verdict(runs):
@@ -6342,12 +6462,13 @@ def ci_verdict(runs):
     return "green", list(latest.values())
 
 
-def new_failures(red, history):
+def new_failures(red, history, no_runner=lambda r: False):
     """(the red workflows that were not already failing before the merge, those still to be seen there).
     history: the runs of each commit before the merge, newest first, the nearest commit first; read only as far as
     needed. Each workflow is compared with the nearest commit where it passed or failed: one where it did not run,
     was cancelled or skipped tells nothing, so the commit before that one is read. A workflow that never passed or
-    failed in history counts as not failing."""
+    failed in history counts as not failing. no_runner(run): whether a failed run there only got no runner, which
+    tells nothing either."""
     commits, seen = iter(history), []
 
     def latest_at(i):
@@ -6369,7 +6490,7 @@ def new_failures(red, history):
             if old and old.get("status") != "completed":
                 unknown.append(r)
                 break
-            if old and old.get("conclusion") in CI_FAILED:
+            if old and old.get("conclusion") in CI_FAILED and not no_runner(old):
                 break
             if old and old.get("conclusion") in CI_PASSED:
                 new.append(r)
@@ -6424,8 +6545,8 @@ def base_green(repo, base, bad):
 
 def watch_step(w, settings):
     """Look at the CI of one merge commit on its base: nothing to do yet, done (green, or already red before it),
-    or a revert."""
-    waited, limit = seconds_since(w.get("since") or now()), settings["ci_seconds"]
+    a rerun (no runner took it), or a revert."""
+    waited, limit = seconds_since(w.get("rerun_at") or w.get("since") or now()), settings["ci_seconds"]
     if not w.get("sha"):
         sha = ((gh_json("pr", "view", w["pr"], "--json", "mergeCommit") or {}).get("mergeCommit") or {}).get("oid")
         if not sha:
@@ -6433,10 +6554,9 @@ def watch_step(w, settings):
                 watch_drop(w)
                 return f"GitHub did not name the merge commit of {w['pr']}; its {w['base']} CI is not watched"
             return f"waiting for GitHub to name the merge commit of {w['pr']}"
-        w["sha"] = sha
-        change_merge_state(lambda s: [x.update(sha=sha) for x in s["watch"] if x["id"] == w["id"]
-                                      and x.get("since") == w.get("since")])
-    verdict, runs = ci_verdict(commit_runs(w["repo"], w["sha"]))
+        watch_set(w, sha=sha)
+    every = commit_runs(w["repo"], w["sha"])
+    verdict, runs = ci_verdict(every)
     if verdict == "pending":
         if not runs and waited >= CHECKS_GRACE:  # none at all by now: the base has no CI to watch
             watch_drop(w)
@@ -6452,18 +6572,61 @@ def watch_step(w, settings):
         watch_drop(w)
         said = ", ".join(f"{r.get('workflowName') or '?'}: {r.get('conclusion')}" for r in runs)
         return f"the {w['base']} CI of its merge did not pass or fail ({said}); not judged"
+    no_runner = lambda r: no_runner_run(w, r, waited < limit)
+    stalled = [r for r in runs if no_runner(r)]
+    if len(stalled) == len(runs):
+        return base_no_runner(w, stalled, every, waited < limit)
+    runs = [r for r in runs if r not in stalled]  # those that did fail are judged first
     # the base before the merge, nearest first
     before = git_out(ensure_clone(w["repo"]), "rev-list", "--first-parent", f"--max-count={CI_LOOKBACK}",
                      f"{w['sha']}^1").split()
-    new, unknown = new_failures(runs, (commit_runs(w["repo"], c) for c in before))
+    new, unknown = new_failures(runs, (commit_runs(w["repo"], c) for c in before), no_runner)
     if unknown and waited < limit:
         return f"{w['base']} CI failed after its merge; waiting for the same workflows on the commit before it"
     new += unknown
+    if not new and stalled:
+        return base_no_runner(w, stalled, every, waited < limit)
     if not new:
         watch_drop(w)
-        return (f"{w['base']} CI failed after its merge, but {', '.join(r.get('workflowName') or '?' for r in runs)} "
+        return (f"{w['base']} CI failed after its merge, but {workflow_names(runs)} "
                 "failed before it too: not reverted")
     return revert_merge(w, new)
+
+
+def base_no_runner(w, stalled, every, in_time):
+    """The base's CI of a merge got no runner: run it again, up to NO_RUNNER_RERUNS times per run; then tell the human
+    that nothing checked the merge. Never a revert or a pause: the merge is not what is wrong."""
+    known, base, names = no_runner_of(w), w["base"], workflow_names(stalled)
+    fresh = [r for r in stalled if run_key(r) not in known["rerun"]]
+    ids = [str(r.get("databaseId")) for r in fresh]
+    t = {"id": w["id"], "title": w.get("title", ""), "repo": w["repo"]}
+    why = f"{NO_RUNNER_RERUNS} reruns included"
+    if not fresh:  # GitHub still lists the attempt that was run again
+        if in_time:
+            return f"waiting for the {base} CI of its merge to run again: {names}"
+        why = "and it did not run again"
+    elif all(known["runs"].get(i, 0) < NO_RUNNER_RERUNS for i in ids):
+        if git_out(ensure_clone(w["repo"]), "rev-parse", f"origin/{base}") != w["sha"]:
+            # the newer commit's CI covers this merge too; in a `concurrency` group a rerun here would cancel it
+            watch_drop(w)
+            return f"GitHub had no runner for the {base} CI of its merge ({names}), and {base} has moved on; not judged"
+        why = merge_rerun(w["repo"], ids)
+        if not why:
+            known, times = ran_again(w, [run_key(r) for r in fresh], ids)
+            watch_set(w, no_runner=known, rerun_at=now())  # the new attempt gets its own ci_minutes
+            again = f"running it again ({times} of {NO_RUNNER_RERUNS})"
+            emit(t, "no-runner", pr=w["pr"], sha=w["sha"],
+                 reason=f"GitHub had no runner for the {base} CI ({names}) after merging {w['pr']}; {again}")
+            return f"GitHub had no runner for the {base} CI of its merge ({names}); {again}"
+    gone = {r.get("workflowName") for r in stalled}
+    rest = [r for r in every if r.get("workflowName") not in gone]
+    if rest and in_time and ci_verdict(rest)[0] == "pending":  # another workflow can still fail: judge that one first
+        return f"waiting for the other {base} CI of its merge: {workflow_names(ci_verdict(rest)[1])}"
+    reason = (f"GitHub had no runner for the {base} CI ({names}) after merging {w['pr']}, {why}: "
+              f"{', '.join(r.get('url') or '?' for r in stalled)}; not reverted, and {base} is not checked")
+    watch_drop(w)
+    emit(t, "base-unchecked", pr=w["pr"], sha=w["sha"], reason=reason)
+    return reason
 
 
 def revert_merge(w, failed):

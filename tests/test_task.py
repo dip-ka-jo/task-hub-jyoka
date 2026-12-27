@@ -391,6 +391,22 @@ elif cmd == ["run", "rerun"]:  # db["reruns"]: what was run again; db["rerun_fai
     if db.get("rerun_fails"):
         fail(db["rerun_fails"])
     db.setdefault("reruns", []).append({"run": a[2], "failed": "--failed" in a, "repo": opt("--repo")})
+elif a[0] == "api" and re.fullmatch(r"repos/[\w.-]+/[\w.-]+/actions/runs/\d+/attempts/\d+/jobs\?per_page=100", a[1]):
+    # REST: the jobs of one attempt of a run (db["run_jobs"]["<run>/<attempt>"]; without one: a job that ran and
+    # failed); db["cancel_reads"]: these and the annotations read
+    run_id, attempt = re.search(r"/runs/(\d+)/attempts/(\d+)/", a[1]).groups()
+    db.setdefault("cancel_reads", []).append(f"{run_id}/{attempt}")
+    if db.get("jobs_fail"):
+        print("HTTP 502: Bad Gateway", file=sys.stderr)
+        code = 1
+    else:
+        jobs = db.get("run_jobs", {}).get(f"{run_id}/{attempt}") or [
+            {"name": "test", "conclusion": "failure", "steps": [{"name": "Run tests"}], "runner_name": "GitHub Actions 1"}]
+        out = {"total_count": len(jobs), "jobs": jobs}
+elif a[0] == "api" and re.fullmatch(r"repos/[\w.-]+/[\w.-]+/check-runs/\d+/annotations", a[1]):
+    job = a[1].split("/")[-2]  # REST: what GitHub says about a check (db["annotations"][job id]: its messages)
+    db.setdefault("cancel_reads", []).append(job)
+    out = [{"annotation_level": "failure", "message": m} for m in db.get("annotations", {}).get(job, [])]
 elif a[0] == "api" and re.fullmatch(r"repos/[\w.-]+/[\w.-]+/actions/jobs/\d+/logs", a[1]):
     # REST: a job's log as plain text (db["job_logs"][job id]); db["job_log_reads"]: the jobs read. Without a log,
     # GitHub's 404 (its logs expired, or were deleted)
@@ -8568,6 +8584,86 @@ os.execv(real, [real, *sys.argv[1:]])
         self.assertEqual(self.gh()["reruns"], [{"run": "101", "failed": True, "repo": "jyoka/app"}])
         self.assertEqual(self.status(tid), "In review")
 
+    NO_RUNNER = "The job was not acquired by Runner of type hosted even after multiple attempts"
+
+    def cancelled_check(self, tid, job, message, run=101):
+        """The PR's check, cancelled: message is GitHub's annotation, which says why."""
+        link = self.failing_check(tid, job=job, run=run)
+        db = self.gh()
+        db["checks"][self.pr(tid)["url"]][0]["bucket"] = "cancel"
+        db.setdefault("annotations", {})[str(job)] = [message, "Due to capacity constraints, jobs may queue longer."]
+        self.save_db(db)
+        return link
+
+    def test_a_check_no_runner_took_runs_again_and_is_not_the_commits_one_failure(self):
+        self.queue_on()
+        tid, = self.in_review("first")
+        self.cancelled_check(tid, 1, self.NO_RUNNER)
+        self.task("merge", tid)
+        self.assertIn("GitHub had no runner for test; running it again (1 of 3)", self.task())
+        self.assertEqual(self.gh()["reruns"], [{"run": "101", "failed": True, "repo": "jyoka/app"}])
+        self.assertEqual(self.status(tid), "In review")
+        self.assertIn("waiting for its checks to run again", self.task())  # GitHub still lists the old result
+        self.assertEqual(self.gh()["cancel_reads"], ["1"], "GitHub is asked once why it was cancelled")
+        sha = self.on_origin(f"task/{tid}", "rev-parse").strip()
+        event, = [e for e in self.events_of(tid) if e["event"] == "no-runner"]
+        self.assertEqual((event["sha"], event["pr"]), (sha, self.pr(tid)["url"]))
+        self.assertEqual(event["reason"], f"GitHub had no runner for test on {sha[:7]}; running it again (1 of 3)")
+        self.assertEqual([e for e in self.events_of(tid) if e["event"] == "ci-rerun"], [])  # no flaky test in stats
+        # now it runs, and a test fails: that is its first failure, run again once as ever
+        self.failing_check(tid, job=2)
+        self.assertIn("test failed; running the failed jobs again once", self.task())
+        db = self.gh()
+        db["checks"][self.pr(tid)["url"]] = [{"name": "test", "bucket": "pass",
+                                              "link": "https://github.com/jyoka/app/actions/runs/101/job/3"}]
+        self.save_db(db)
+        self.assertIn("merged", self.task())
+
+    def test_a_check_no_runner_takes_blocks_the_card_after_three_reruns_and_says_why(self):
+        self.queue_on("rerun = 0\n")  # which is about checks that failed: this one never ran
+        tid, = self.in_review("first")
+        self.task("merge", tid)
+        for n in (1, 2, 3):
+            self.cancelled_check(tid, n, self.NO_RUNNER)
+            self.assertIn(f"({n} of 3)", self.task())
+        link = self.cancelled_check(tid, 4, self.NO_RUNNER)
+        self.task()
+        self.assertEqual(self.status(tid), "Blocked")
+        self.assertEqual(self.blocked_reason(tid), f"merge queue: GitHub had no runner for test, 3 reruns included; "
+                                                   f"it never ran: {link}")
+        self.assertEqual(len(self.gh()["reruns"]), 3)
+        self.assertNotIn("merged_order", self.gh())
+        self.wait_for(lambda: self.notifications_of(tid, "Blocked"))
+        self.assertIn("GitHub had no runner", " ".join(self.notifications_of(tid, "Blocked")[0]))
+
+    def test_a_check_no_runner_took_waits_for_the_running_jobs_of_its_run(self):
+        self.queue_on()
+        tid, = self.in_review("first")
+        self.cancelled_check(tid, 1, self.NO_RUNNER)
+        db = self.gh()
+        db["checks"][self.pr(tid)["url"]].append({"name": "lint", "bucket": "pending",
+                                                  "link": "https://github.com/jyoka/app/actions/runs/101/job/9"})
+        self.save_db(db)
+        self.task("merge", tid)
+        for _ in range(2):
+            self.assertIn("waiting for lint before running the failed checks again", self.task())
+        self.assertNotIn("reruns", self.gh())
+        self.assertEqual(self.gh()["cancel_reads"], ["1"])  # not again at every check
+
+    def test_a_check_cancelled_by_a_newer_run_is_handled_as_before(self):
+        self.queue_on()
+        tid, = self.in_review("first")
+        why = "Canceling since a higher priority waiting request for macos-1 exists"  # concurrency, still in the queue
+        self.cancelled_check(tid, 1, why)
+        self.task("merge", tid)
+        self.assertIn("test failed; running the failed jobs again once", self.task())
+        self.assertEqual([e for e in self.events_of(tid) if e["event"] == "no-runner"], [])
+        db = self.gh()  # the newer run is there now: its result is the one that counts
+        db["checks"][self.pr(tid)["url"]] = [{"name": "test", "bucket": "pass",
+                                              "link": "https://github.com/jyoka/app/actions/runs/102/job/2"}]
+        self.save_db(db)
+        self.assertIn("merged", self.task())
+
     def test_a_push_that_fails_blocks_the_card_and_keeps_the_merge_commit(self):
         self.queue_on()
         tid, = self.in_review("first")
@@ -8877,6 +8973,120 @@ os.execv(real, [real, *sys.argv[1:]])
         self.assertIn("failed before it too: not reverted", self.task())
         self.assertEqual(self.revert_prs(), {})
         self.assertNotIn("paused[", self.task("merge"))
+
+    NEVER_RAN = {"name": "test", "conclusion": "cancelled", "steps": [], "runner_name": ""}
+
+    def base_run(self, sha, parent, attempt=1, conclusion="failure", jobs=None):
+        """main's CI of the merge, as GitHub lists it: a run whose job got no runner is a `failure`, its job is
+        `cancelled` (seen on jyoka/task-hub, 2026-12-27). Run 1 is the merge's, run 2 the commit's before it."""
+        self.ci_runs((sha, "test", conclusion), (parent, "test", "success"))
+        db = self.gh()
+        db["runs"]["jyoka/app"][0]["attempt"] = attempt
+        db.setdefault("run_jobs", {})[f"1/{attempt}"] = jobs or [self.NEVER_RAN]
+        self.save_db(db)
+
+    def test_a_base_ci_no_runner_took_runs_again_and_is_not_reverted(self):
+        self.queue_on()
+        tid, sha, parent = self.merged_by_queue()
+        self.base_run(sha, parent)
+        out = self.task()
+        self.assertEqual(self.revert_prs(), {}, "the merge did not break main")
+        self.assertIn("GitHub had no runner for the main CI of its merge (test); running it again (1 of 3)", out)
+        self.assertEqual(self.gh()["reruns"], [{"run": "1", "failed": True, "repo": "jyoka/app"}])
+        self.assertNotIn("paused[", self.task("merge"))
+        self.assertIn("waiting for the main CI of its merge to run again: test", self.task())  # still the old attempt
+        self.assertEqual(self.gh()["cancel_reads"], ["1/1"])
+        event, = [e for e in self.events_of(tid) if e["event"] == "no-runner"]
+        self.assertEqual((event["sha"], event["pr"]), (sha, self.pr(tid)["url"]))
+        self.base_run(sha, parent, attempt=2, conclusion=None)
+        self.assertIn("waiting for the main CI of its merge: test", self.task())
+        self.base_run(sha, parent, attempt=2, conclusion="success")
+        self.assertIn("the main CI of its merge passed", self.task())
+        self.assertEqual(self.revert_prs(), {})
+
+    def test_a_base_ci_that_fails_once_it_got_a_runner_is_reverted(self):
+        self.queue_on()
+        tid, sha, parent = self.merged_by_queue()
+        self.base_run(sha, parent)
+        self.task()
+        ran = {"name": "test", "conclusion": "failure", "steps": [{"name": "Run tests"}], "runner_name": "GitHub Actions 1"}
+        self.base_run(sha, parent, attempt=2, jobs=[ran, {**self.NEVER_RAN, "name": "e2e"}])  # one job ran and failed
+        self.assertIn("opened the revert PR", self.task())
+        self.assertEqual(len(self.revert_prs()), 1)
+        self.assertIn("paused[1]", self.task("merge"))
+
+    def test_a_base_ci_no_runner_takes_is_told_after_three_reruns_and_not_reverted(self):
+        self.queue_on("\n[notify]\nevents = Done\n")  # told though not listed
+        tid, sha, parent = self.merged_by_queue()
+        for n in (1, 2, 3):
+            self.base_run(sha, parent, attempt=n)
+            self.assertIn(f"({n} of 3)", self.task())
+        self.base_run(sha, parent, attempt=4)
+        self.assertIn("not reverted", self.task())
+        self.assertEqual(len(self.gh()["reruns"]), 3)
+        self.assertEqual(self.revert_prs(), {})
+        self.assertNotIn("paused[", self.task("merge"))
+        event, = [e for e in self.events_of(tid) if e["event"] == "base-unchecked"]
+        self.assertEqual(event["reason"], f"GitHub had no runner for the main CI (test) after merging "
+                         f"{self.pr(tid)['url']}, 3 reruns included: https://ci.example/run/1; "
+                         "not reverted, and main is not checked")
+        self.wait_for(lambda: self.notifications_of(tid, "base-unchecked"))
+        self.assertEqual(self.notifications_of(tid, "no-runner"), [])  # only once it gives up
+        self.assertNotIn("merge: task", self.task())  # no longer watched
+        self.assertEqual([e["event"] for e in self.events_of(tid)].count("base-unchecked"), 1)
+
+    def test_a_base_ci_no_runner_took_that_cannot_run_again_is_told_once_the_other_workflows_are_judged(self):
+        self.queue_on()
+        tid, sha, parent = self.merged_by_queue()
+        self.base_run(sha, parent)
+        db = self.gh()
+        db["rerun_fails"] = "HTTP 403: Resource not accessible by integration"
+        lint = {**db["runs"]["jyoka/app"][0], "databaseId": 3, "workflowName": "lint",
+                "status": "in_progress", "conclusion": ""}
+        db["runs"]["jyoka/app"].append(lint)
+        self.save_db(db)
+        self.assertIn("waiting for the other main CI of its merge: lint", self.task())
+        self.assertEqual([e for e in self.events_of(tid) if e["event"] == "base-unchecked"], [])
+        db = self.gh()
+        db["runs"]["jyoka/app"][-1].update(status="completed", conclusion="success")
+        self.save_db(db)
+        self.task()
+        event, = [e for e in self.events_of(tid) if e["event"] == "base-unchecked"]
+        self.assertIn("rerun failed: HTTP 403", event["reason"])
+        self.assertEqual(self.revert_prs(), {})
+
+    def test_a_base_ci_no_runner_took_is_left_to_the_newer_commits_ci_once_the_base_moved_on(self):
+        self.queue_on()
+        tid, sha, parent = self.merged_by_queue()
+        self.base_run(sha, parent)
+        self.push_to_main("other.txt", "a newer commit\n")
+        self.assertIn("main has moved on", self.task())
+        self.assertNotIn("reruns", self.gh())  # in a concurrency group it would cancel the newer commit's run
+        self.assertEqual(self.revert_prs(), {})
+
+    def test_a_base_ci_whose_jobs_cannot_be_read_is_not_judged_yet(self):
+        self.queue_on()
+        tid, sha, parent = self.merged_by_queue()
+        self.base_run(sha, parent)
+        db = self.gh()
+        db["jobs_fail"] = True
+        self.save_db(db)
+        self.assertIn("502", self.task())
+        self.assertEqual(self.revert_prs(), {})
+        db = self.gh()
+        db["jobs_fail"] = False
+        self.save_db(db)
+        self.assertIn("(1 of 3)", self.task())
+
+    def test_a_run_no_runner_took_on_the_commit_before_does_not_hide_a_new_failure(self):
+        self.queue_on()
+        tid, sha, parent = self.merged_by_queue()
+        grand = self.on_origin(f"{parent}^1", "rev-parse").strip()
+        self.ci_runs((sha, "test", "failure"), (parent, "test", "failure"), (grand, "test", "success"))
+        db = self.gh()
+        db["run_jobs"] = {"2/1": [self.NEVER_RAN]}  # the commit before: never ran, so it says nothing
+        self.save_db(db)
+        self.assertIn("opened the revert PR", self.task())
 
     def test_a_revert_that_failed_halfway_is_finished_at_the_next_check_with_one_pr(self):
         self.queue_on()
