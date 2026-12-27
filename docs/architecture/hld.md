@@ -147,7 +147,7 @@ flowchart TB
 | エージェントの CLI | Goal を実装し、テストし、レポートを書く。`{session}` を受けると、その ID で会話を保存する。再開のときは `[resume]` のコマンド(組み込みの pi と claude は既定のもの、なければ `[agents]` の新しいセッション)で、同じ `{session}` と「# Resumed」の節を足したプロンプトから続ける。pi と claude はツールのコマンドを `worker/group-shell` に通す(pi は `pi/task-groups.ts`、claude は `CLAUDE_CODE_SHELL_PREFIX`)ので、そのプロセスグループが `runs/<id>.groups/` に記録される | worktree のファイルと `.task-report.md` だけ |
 | B の実行役(実験、`durable/`) | エージェントの 1 つ([durable/README.md](../../durable/README.md))。worktree の `.task-durable/` に会話と途中のツールの呼び出しを SQLite で持ち、同じ `{session}` で起動し直されると、そこから続ける(`harness.resume()`)。pi のログインを読むだけで使う | worktree のファイルと `.task-report.md`、自分の `.task-durable/` だけ |
 | スキル(/task、/chief) | 会話を登録する、ボードを見張って知らせる | `task` の呼び出しだけ(人が頼んだとき) |
-| mod、Kiro の拡張 | ボードを表示する。Kiro の拡張(VS Code でも動く)は、カードの Goal、変更、ログを読み取り専用のタブで開く。要対応のカードは判断の画面(`task show --json` で読む)で、人が押したときだけ `task merge`、`task send-back`、`task comment` を動かす | 自分では何も書かない(`task list` と手元のファイルを読む。拡張は worktree を読むだけの git で読む。判断の画面の操作は `task` が書き、チェックは Kiro の globalState)。拡張そのものは、リリースに付いた VSIX を `task update` が入れ直す |
+| mod、Kiro の拡張 | ボードを表示する。Kiro の拡張(VS Code でも動く)は、カードの Goal、変更、ログを読み取り専用のタブで開く。要対応のカードは判断の画面(`task show --json` で読む)で、人が押したときだけ `task merge`、`task send-back`、`task comment`、`task start`、`task done` を動かす(ボードの行の始める、取り消すも同じ) | 自分では何も書かない(`task list` と手元のファイルを読む。拡張は worktree を読むだけの git で読む。判断の画面の操作は `task` が書き、チェックは Kiro の globalState)。拡張そのものは、リリースに付いた VSIX を `task update` が入れ直し、拡張のない Kiro にはかんたんセットアップ(Mac、Windows)が入れる(入れたことは `install-manifest.json` に残る) |
 | Kiro の hook と workflow、Pi の拡張 | 出来事を会話に届ける | 自分のカーソルのファイルだけ |
 | Slackトリアージ | スレッドからタスクの案を作る | 人が「登録」を押したときの `task new` だけ |
 | `task intake` | ntfy のトピックを購読し、合言葉の付いた文を Backlog のカードにする。In review の通知のボタン(Merge、Reject)の文も受ける | Backlog のカードの登録、トークンの合ったボタンの PR をマージキューに入れる、または PR を閉じてカードを Blocked にする、ntfy への返事だけ(Ready には動かさない) |
@@ -216,6 +216,10 @@ PR の全部を読むレビューのうち、PR が変えたファイルが全�
 止まったとき(エージェントが `## Blocked` を書いた)は、finish がカードを Blocked にしたあと、replanner が
 理由を仕分けて Issue にコメントします。人が Goal に答えを書き足すか、Issue や PR にコメントして Ready に戻すと、同じブランチと
 PR で続きます。前回の実行より後の人のコメントは、次の実行のプロンプトと reviewer に渡ります([task-format.md](../task-format.md#人のコメント))。
+エージェントが判断を求めて止まるときは、`## Blocked` に番号付きの選択肢(2 つか 3 つ)とおすすめを書けます。`finish` が全文を
+Issue と PR に残し、`events.jsonl` の digest に `choices` を入れます(通知の本文と `task events --digest` に出る)。人は
+`task send-back <番号> --choice 2` で答えます。`asked` が、そのカードのいちばん新しい Status の出来事が選択肢のある Blocked かを
+確かめ、答えを人のコメントにして Ready に戻します([設計メモ](designs/blocked-choices.md))。通知のボタンは今の版にはありません。
 
 結果を読んで直してほしいときは、`task send-back <番号> "文"` の 1 回で差し戻せます。あなたの `gh` で Issue にコメントし
 (task-hub の印は付けない)、In review、wait for merge、Blocked のカードを Ready に戻して、その場で始めます。PR は開いたままで、
@@ -446,7 +450,9 @@ flowchart TB
 - Windows は、Kiro IDE のチャット(「セットアップして」)から `windows\install.ps1` が入れ、`-Watch` で Task Scheduler に
   `task watch` を常駐させます([windows-quickstart.md](../windows-quickstart.md)、[windows.md](../windows.md))。
   動かす用の clone は、Mac と同じくリリースのタグ(v0.12.0 以上)を使います。診断は `windows\doctor.ps1`、アンインストールは
-  `windows\uninstall.ps1`(インストーラが記録したものだけを消す)
+  `windows\uninstall.ps1`(インストーラが記録したものだけを消す)。拡張のない Kiro にボードの拡張を入れるのも、
+  `task _kiro-extension --install-missing`(Mac と同じ処理。PowerShell には書き直さない)で、入れたことは
+  `install-manifest.json` の `kiro-extension` に残る
 - 複数マシンで同じボードを動かすことは想定していません(実行の記録が手元にしかないため)
 
 ## 8. 品質の目標

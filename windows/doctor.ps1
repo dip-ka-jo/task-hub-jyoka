@@ -97,6 +97,27 @@ function Get-NewestRelease($names) {  # as install.ps1's
     Sort-Object { [version]$_.Substring(1) } | Select-Object -Last 1
 }
 
+function Get-KiroIdeCli {  # Kiro's own CLI (the IDE's, not kiro-cli), as bin/task_hub.py ide_clis finds it, or $null. TASK_TEST_IDE_CLIS is for tests
+  if ($null -ne $env:TASK_TEST_IDE_CLIS) {
+    return @($env:TASK_TEST_IDE_CLIS -split ';' | Where-Object {
+      $_ -and [IO.Path]::GetFileNameWithoutExtension($_) -eq 'kiro' -and [IO.File]::Exists($_) }) | Select-Object -First 1
+  }
+  $found = Get-Command kiro -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 | ForEach-Object { $_.Source }
+  foreach ($c in $found, (Join-Path $env:LOCALAPPDATA 'Programs\Kiro\bin\kiro.cmd')) {
+    if ($c -and [IO.File]::Exists($c)) { return $c }
+  }
+}
+
+function Get-BoardExtension($cli) {  # the board extension's version in that Kiro, or '' (it is not there, or the CLI did not answer)
+  $ErrorActionPreference = 'Continue'
+  try {
+    $lines = @($null | & $cli --list-extensions --show-versions 2>$null | ForEach-Object { "$_" })
+    if ($LASTEXITCODE -ne 0) { return '' }
+    $m = $lines | ForEach-Object { if ($_ -match '(?i)^jyoka\.task-hub-board@(\S+)') { $Matches[1] } } | Select-Object -First 1
+    return "$m"
+  } catch { return '' }
+}
+
 function Invoke-Check($what, $before = '') {  # kiro/install-board check: "ok<TAB>detail" or "ng<TAB>detail<TAB>next step"
   if (-not (Runs $script:Python @((Join-Path $PSScriptRoot '..\kiro\install-board'), 'check', $what))) {
     Ng '確かめられませんでした' 'この出力を task-hub の担当者に知らせてください'
@@ -309,6 +330,12 @@ else {
   if ($other) { Note "$($other -join '、') は別のものを指しています。インストーラもそのままにします" }
   if ($older) { Note 'フックとワークフローは、この版の task-hub では Windows に入れられません(新しい版で入ります)' }
 }
+
+# The board extension in Kiro (optional: only said). The installer puts it in Kiro that has none, and a person may take it out.
+$cli = Get-KiroIdeCli
+if (-not $cli) { Note 'ボードの拡張: Kiro の CLI が見つからないので確かめていません' }
+elseif (Get-BoardExtension $cli) { Note "ボードの拡張: 入っています($(Get-BoardExtension $cli))" }
+else { Note 'ボードの拡張: 入っていません。入れるなら windows\install.ps1 を実行します(自分で外したときは、入れ直しません。docs/kiro-ide.md の 10 章の手順で入れます)' }
 
 # 10. task watch at logon (optional): Task Scheduler, or the Startup folder when that was refused
 $script:label = '10. 常駐'

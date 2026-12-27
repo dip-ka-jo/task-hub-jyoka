@@ -253,7 +253,10 @@ def config(label, work):
             ("check", "kiro", "kiro-cli whoami"), *([] if WINDOWS else [("ide", "open", "kiro {path}")])]
     path = task.CONFIG
     if not path.exists():
-        write(path, CONFIG_HEADER + add_options("", want).lstrip("\n"))
+        # [merge] queue = on only in a file made now: `task update` in an installer's clone runs this installer, and
+        # adding it to a file that exists would turn on the merge queue for people who did not ask (the approve
+        # button of the board extension runs `task merge`, which needs it).
+        write(path, CONFIG_HEADER + add_options("", want + [("merge", "queue", "on")]).lstrip("\n"))
         result, detail = "作りました", tilde(path)
     else:
         c = read_config(path)

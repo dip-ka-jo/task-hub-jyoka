@@ -28,6 +28,7 @@ import signal
 import sys
 import threading
 import time
+import unicodedata
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
@@ -83,11 +84,14 @@ REVIEW_FILE = ".task-review.md"
 # (it reached a PR in jyoka/tasks#43)
 REPLAN_FILE = ".task-replan.md"
 READINESS_FILE = ".task-readiness.md"  # what each Goldfish of `task check` writes, in a worktree of its own
-NEVER_COMMIT = [REPORT_FILE, REVIEW_FILE, REPLAN_FILE, READINESS_FILE, "__pycache__/", "*.pyc"]
+NOTES_FILE = ".task-notes.md"  # the agent's working notes for a resume: never committed, never shown to a reviewer
+NOTES_LIMIT = 6000  # characters of them that go into a prompt
+NEVER_COMMIT = [REPORT_FILE, NOTES_FILE, REVIEW_FILE, REPLAN_FILE, READINESS_FILE, "__pycache__/", "*.pyc"]
 REPORT_MARK = "<!-- task-hub report -->"
 REPLAN_MARK = "<!-- task-hub replan -->"
 READINESS_MARK = "<!-- task-hub readiness -->"  # `task check`'s verdict on the Goal; the last one counts
 MERGE_MARK = "<!-- task-hub merge -->"  # the merge queue's notes on the Issue: never the task's report
+AGENT_MARK = "<!-- task-hub agent -->"  # a comment on the Issue: the run went to a [runner] fallback agent
 LINK_MARK = "<!-- task-hub link -->"  # a comment on the personal Issue: where `task share` put the task's copy
 SHARED_MARK = "<!-- task-hub shared -->"  # the first line of the copy's body
 SHARE_NOTICE = "> task-hub overwrites this body from a personal task board. Please write in the comments instead."
@@ -121,13 +125,17 @@ WATCH_SECONDS = 60
 # "conflict": an In review PR that conflicts with its base now ([merge] queue = on);
 # "autopilot": a card [autopilot] moved to Ready or queued for merge in the human's place;
 # "over budget": a run used more than its budget (over_budget)
-NOTIFY_EVENTS = "In review, Blocked, replan, Done, slow, update, conflict, autopilot, over budget"
+NOTIFY_EVENTS = "In review, Blocked, replan, Done, slow, update, conflict, autopilot, over budget, agent fallback"
 ALWAYS_NOTIFY = {"reverted"}  # the merge queue undid a merge that turned the base red: told whatever [notify] events says
 # a line of the Goal that keeps [autopilot] off this one card, both its start and its merge (a note, a PRD, a step
 # only a human can do). Also as a list item, in emphasis or code, with a period: a miss would start the card.
 # Patterns like this one are kept as strings for re.search and the like, which compile one the first time it is used
 # and keep it: compiling them all at every start took about 10 ms on an efficiency core (docs/benchmark.md)
 AUTOPILOT_OFF = r"(?im)^[ \t]*(?:[-*+][ \t]+)?[*_`]*autopilot[*_`]*:[*_`]*[ \t]*[*_`]*off[*_`]*\.?[*_`]*[ \t]*$"
+# a line of the Goal that sets one [runner] key for this one card, written as AUTOPILOT_OFF is: `Review: goldfish`,
+# `Readiness: require` (docs/task-format.md), with a full-width colon too. {key} and {values} are filled in by
+# goal_setting, which leaves out fenced code blocks (a pasted example is no setting)
+GOAL_SETTING = r"(?im)^[ \t]*(?:[-*+][ \t]+)?[*_`]*{key}[*_`]*[:：][*_`]*[ \t\u3000]*[*_`]*({values})[*_`]*\.?[*_`]*[ \t]*$"
 # a live run is "slow" once it runs SLOW_TIMES the median of its agent's finished runs, at least SLOW_FLOOR;
 # with fewer than SLOW_MIN_RUNS finished runs, after SLOW_DEFAULT. Constants on purpose: nothing to configure
 SLOW_TIMES, SLOW_FLOOR, SLOW_DEFAULT, SLOW_MIN_RUNS = 3, 15 * 60, 30 * 60, 3
@@ -142,6 +150,9 @@ AGENT_NEVER_RAN = ("start", "setup", "balance")  # a run's blocked_by when its a
 # how long one [balance] check may take before the run is Blocked without starting the agent
 BALANCE_SECONDS = int(os.environ.get("TASK_BALANCE_SECONDS") or 60)  # tests: a hanging check fails in a second
 # how long a herdr pane gets to begin the run, twice (the second time after one more Enter)
+# the longest one call of gh, or of git to GitHub, may take before it is stopped and reported as an error: a
+# connection lost while the machine slept leaves them waiting for good (tests: a few seconds)
+NET_SECONDS = float(os.environ.get("TASK_NET_SECONDS") or 120)
 HERDR_START_SECONDS = float(os.environ.get("TASK_HERDR_START_SECONDS") or 8)  # tests: a dead pane fails in seconds
 CLAUDE_P = ("env CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 BASH_DEFAULT_TIMEOUT_MS=1800000 BASH_MAX_TIMEOUT_MS=1800000"
             " claude -p --dangerously-skip-permissions --output-format stream-json --verbose")
@@ -211,10 +222,11 @@ KIRO_COPIES = {"kiro-hook": ("kiro/hooks/task-hub-events.json", ".kiro/hooks/tas
 TRIGGERS = STATE / "triggers.json"
 TRIGGER_SECONDS = float(os.environ.get("TASK_TRIGGER_SECONDS") or 300)  # `task watch` checks them at most this often
 INSTALL_MANIFEST = STATE / "install-manifest.json"  # kiro/install.sh's record of the copies it owns
+EXTENSION_SEEN = STATE / "kiro-extension-seen"  # Kiro has had the board extension: once gone, the person removed it
 RUN_KEYS = ["repo", "title", "agent", "base", "branch", "started", "pid", "workspace", "tab", "worktree", "log", "pr",
             "research", "stage", "link", "link_project", "agent_pid", "agent_started", "head", "snap", "review_attempt",
             "interrupted", "resumes", "resumed", "resume_stage", "resumed_at", "session", "session_role", "budget",
-            "paid_api", "over_budget", "limit_until", "limit_agent", "limit_waits", "resume_why"]
+            "paid_api", "over_budget", "limit_until", "limit_agent", "limit_waits", "resume_why", "comments_since"]
 # stage: where the run is (docs/design.md); never on GitHub or in EVENTS.
 # link: the team's Issue (`task share`) as launch read it, so finish adds its Closes without asking GitHub again.
 # agent_pid, agent_started: the agent running now (its own process group, agent_process), so what is left of it can be
@@ -232,7 +244,8 @@ RUN_KEYS = ["repo", "title", "agent", "base", "branch", "started", "pid", "works
 # limit_until: when the run, stopped at its agent's usage limit, goes on from its stage (an ISO time with its offset;
 # empty once it is on its way again), limit_agent: the agent whose limit it was, limit_waits: how often this run
 # waited for a limit (MAX_LIMIT_WAITS). resume_why: why limit_relaunch started it again, for the next `_run` to tell
-# its agent (read and emptied with resume_stage; empty: interrupted says why)
+# its agent (read and emptied with resume_stage; empty: interrupted says why). comments_since: where launch began
+# reading the people's comments for this run's prompt, so a start whose `_run` never began (never_ran) passes them on
 RUN_FRESH = ("agent_pid", "agent_started", "head", "snap", "review_attempt", "interrupted", "resumes", "resumed",
              "resume_stage", "resumed_at", "session", "session_role", "over_budget", "limit_until", "limit_agent",
              "limit_waits", "resume_why")
@@ -309,8 +322,56 @@ def home(p):
     return str(p).replace(str(Path.home()), "~")
 
 
-def run(*cmd, cwd=None, check=False):
-    r = subprocess.run([str(c) for c in cmd], cwd=cwd, capture_output=True)
+class NetTimeout(RuntimeError):
+    """A gh or git call to GitHub that got no answer in NET_SECONDS. Its write may have reached GitHub all the same:
+    a caller that would block a card for an error must leave the card as it is, and the next check reads the state."""
+
+
+def call_name(cmd):
+    """Which call this was, for an error: the program and its subcommand, never an argument that could hold a token
+    or a body (`gh api` keeps its endpoint without the query string)."""
+    argv = [str(c) for c in cmd]
+    if argv[0] == "git" and argv[1:2] == ["-C"]:
+        argv = [argv[0], *argv[3:]]
+    elif argv[:2] == ["sudo", "-n"] and "--" in argv:  # [sandbox]: the agent's user runs it
+        return call_name(argv[argv.index("--") + 1:])
+    name = [Path(argv[0]).name]
+    for a in argv[1:3]:
+        if a.startswith("-") or "=" in a.split("?")[0] or a.startswith("query"):
+            break
+        name.append(a.split("?")[0])
+    return " ".join(name)
+
+
+def kill_call(proc):
+    """Kill the process and what it started (gh's helpers, git's transports), then let go of its pipes: a child that
+    got away keeps them open, and reading them to the end would wait for it."""
+    with contextlib.suppress(OSError):
+        if WINDOWS:
+            proc.kill()
+        else:
+            os.killpg(proc.pid, signal.SIGKILL)
+    for pipe in (proc.stdout, proc.stderr):
+        with contextlib.suppress(OSError, ValueError):
+            pipe.close()
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        proc.wait(timeout=5)
+
+
+def run(*cmd, cwd=None, check=False, timeout=None):
+    """timeout: seconds; past it the call and its children are stopped and it raises RuntimeError. The write it
+    was making may have reached the other side all the same: callers read the state again, never repeat it at once."""
+    argv = [str(c) for c in cmd]
+    if timeout is None:
+        r = subprocess.run(argv, cwd=cwd, capture_output=True)
+    else:
+        proc = subprocess.Popen(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **AGENT_GROUP)
+        try:
+            out_, err_ = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            kill_call(proc)
+            raise NetTimeout(f"{call_name(cmd)} timed out after {timeout:g}s") from None
+        r = subprocess.CompletedProcess(argv, proc.returncode, out_, err_)
     # not text=True: its universal newlines split a line git redraws with \r, which git_said keeps whole
     r.stdout, r.stderr = (b.decode(errors="replace").replace("\r\n", "\n") for b in (r.stdout, r.stderr))
     if check and r.returncode != 0:
@@ -545,25 +606,77 @@ def finding_key(finding):
     return " ".join(re.sub(r"[*`_]", "", re.sub(AGAIN, "", finding_text(finding), count=1)).lower().split())
 
 
+CHOICES_MAX, CHOICE_TEXT, CHOICE_QUESTION = 3, 100, 240  # a phone's buttons are 3 at most (design memo)
+RECOMMENDED = " (recommended)"
+
+
+def choices_of(text):
+    """(question, [option, ...], recommended number or 0) from a report's `## Blocked` text: a one-line question, then
+    2 or 3 options numbered from 1 (a more indented line goes on with the option above), then maybe a
+    `Recommended: <number>` line. Anything else, in doubt too, is ("", [], 0): the Blocked is then a plain one and the
+    human answers in words. Never raises."""
+    lines = [l.rstrip() for l in (text or "").splitlines() if l.strip()]
+    if len(lines) < 3 or re.match(r"\s*(\d+[.)]|[-*+])\s|Recommended:", lines[0]) or lines[0][:1].isspace() \
+            or len(lines[0].strip()) > CHOICE_QUESTION:
+        return "", [], 0
+    options, recommended = [], 0
+    for line in lines[1:]:
+        m = re.fullmatch(r"(\d+)\.[ \t]+(\S.*)", line)
+        r = re.match(r"Recommended:[ \t]*(\d+)\b", line)
+        if m and not recommended:
+            if int(m[1]) != len(options) + 1:
+                return "", [], 0
+            options.append(m[2].strip())
+        elif line[:1].isspace() and options and not recommended:
+            options[-1] += " " + line.strip()
+        elif r and options and not recommended:
+            recommended = int(r[1])
+        else:
+            return "", [], 0
+    if not 2 <= len(options) <= CHOICES_MAX or any(len(o) > CHOICE_TEXT for o in options):
+        return "", [], 0
+    return lines[0].strip(), options, recommended if 1 <= recommended <= len(options) else 0
+
+
+def choice_lines(text):
+    """The option lines of a Blocked text as the digest keeps them ("1. Block it (recommended)"), or []."""
+    _, options, rec = choices_of(text)
+    return [f"{n}. {o}{RECOMMENDED * (n == rec)}" for n, o in enumerate(options, 1)]
+
+
 class AgentReport:
     """Agent report parsing and rendering."""
     def __init__(self, markdown="", *, blocked=None, report=None, review=None, auto_review=None):
         self.markdown = markdown or ""
+        self.blocked_text = ""  # the agent's whole `## Blocked`, for the Issue and the PR; `blocked` is its first line
         if blocked is None and report is None and review is None:
-            self.blocked = (section(self.markdown, "Blocked").splitlines() or [""])[0]
+            self.blocked_text = section(self.markdown, "Blocked")
+            self._blocked = (self.blocked_text.splitlines() or [""])[0]
             self.report = section(self.markdown, "Report")
             self.review = section(self.markdown, "Please review")
             self.auto_review = auto_review or ""  # only task-hub's reviewer writes this, never the agent's report
         else:
-            self.blocked = blocked or ""
+            self._blocked = blocked or ""
             self.report = report or ""
             self.review = review or ""
             self.auto_review = auto_review or ""
 
+    @property
+    def blocked(self):
+        return self._blocked
+
+    @blocked.setter
+    def blocked(self, value):  # task-hub's own reason replaces the agent's text: nothing of it stays
+        self._blocked, self.blocked_text = value, ""
+
+    def blocked_shown(self):
+        """What the Issue and the PR say under `## Blocked`: the agent's whole text when it wrote one."""
+        return self.blocked_text if self.blocked_text.startswith(self._blocked) else self._blocked
+
     def issue_comment(self, pr="", resumed=""):
         """resumed: resumed_line's, for a run that was resumed."""
         parts = [REPORT_MARK]
-        parts += [f"## Blocked\n\n{self.blocked}"] * bool(self.blocked)
+        parts += [f"## Blocked\n\n{self.blocked_shown()}"] * bool(self.blocked)
         parts += [f"## Report\n\n{self.report}"] * bool(self.report)
         parts += [f"## Please review\n\n{self.review}"] * bool(self.review)
         parts += [self.auto_review] * bool(self.auto_review)
@@ -572,7 +685,7 @@ class AgentReport:
         return "\n\n".join(parts)
 
     def pr_body(self, t):
-        return "\n\n".join([f"## Blocked\n\n{self.blocked}"] * bool(self.blocked) +
+        return "\n\n".join([f"## Blocked\n\n{self.blocked_shown()}"] * bool(self.blocked) +
                            [f"## Report\n\n{self.report}", f"## Please review\n\n{self.review}"] +
                            ([self.auto_review] if self.auto_review else []) +
                            [f"Closes {board()['issues']}#{t['id']}"] +
@@ -580,7 +693,7 @@ class AgentReport:
                            [f"<sub>task-hub | agent: {t['agent']}</sub>"])
 
 
-DIGEST_KEYS = ["verdict", "findings", "reason", "report", "check", "review", "decision", "question", "answer", "goal_change", "pr"]
+DIGEST_KEYS = ["verdict", "findings", "reason", "choices", "report", "check", "review", "decision", "question", "answer", "goal_change", "pr"]
 DIGEST_ITEM, DIGEST_TEXT, DIGEST_REVIEW_ITEMS = 120, 240, 3  # the caps keep one digest under ~1000 chars
 
 
@@ -629,7 +742,9 @@ def digest(report="", replan=""):
         d["verdict"] = clip(read.get("verdict") or (re.findall(r"(?m)^Verdict: (.+)$", auto) or [""])[0], 40)
         if read.get("blocking") or read.get("minor"):  # a clean pass needs no line of its own
             d["findings"] = f"{read['blocking']} blocking, {read['minor']} minor ({read['mode']}, attempt {read['attempt']})"
-        d["reason"] = clip(section(report, "Blocked"), DIGEST_TEXT)
+        blocked = section(report, "Blocked")
+        d["reason"] = clip((blocked.splitlines() or [""])[0], DIGEST_TEXT)  # the first line, as the Issue used to show
+        d["choices"] = choice_lines(blocked)
         lines = [l for l in section(report, "Please review").splitlines() if l.strip()]
         items = [l.strip() for l in lines if re.match(r"([-*+]|\d+[.)])\s", l)] or [l.strip() for l in lines]
         d["review"] = [clip(re.sub(r"^([-*+]|\d+[.)])\s+", "", l), DIGEST_ITEM) for l in items[:DIGEST_REVIEW_ITEMS]]
@@ -676,7 +791,7 @@ def config():
                             "parallel": str(PARALLEL), "review_retries": str(REVIEW_RETRIES),
                             "review_stop_blocking": str(REVIEW_STOP_BLOCKING), "readiness": READINESS_DEFAULT,
                             "checker": "", "review_mode": "agent", "re_review": "delta",
-                            "light_review": "docs", "limit_resume": "on"},
+                            "light_review": "docs", "limit_resume": "on", "fallback": ""},
                  "agents": DEFAULT_AGENTS, "check": {}, "board": {}, "share": {},
                  "merge": {"queue": "off", "prefix": "off", "checks": "all", "ci_minutes": str(CI_MINUTES),
                            "rerun": str(MERGE_RERUNS)},
@@ -823,6 +938,30 @@ def review_mode():
     return mode
 
 
+def without_fences(text):
+    """text without its fenced code blocks (a pasted example is no setting), as CommonMark reads them: a fence is 3 or
+    more ` or ~ after at most 3 spaces (a ` fence's info has no `), closed by at least as many of the same character
+    alone on a line, or by the end of the text."""
+    kept, fence = [], ""
+    for line in text.split("\n"):
+        m = re.match(r" {0,3}(`{3,}|~{3,})(.*)$", line)
+        if fence:
+            if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence) and not m.group(2).strip():
+                fence = ""
+        elif m and not (m.group(1)[0] == "`" and "`" in m.group(2)):
+            fence = m.group(1)
+        else:
+            kept.append(line)
+    return "\n".join(kept)
+
+
+def goal_setting(body, key, values):
+    """The value of the Goal's `<key>: <value>` line for one of values, lowercased; "" when it has none. A value not
+    in values counts as no line: the card follows [runner], as it did before the line was written."""
+    found = re.search(GOAL_SETTING.format(key=key, values="|".join(values)), without_fences(body or ""))
+    return found.group(1).lower() if found else ""
+
+
 def re_review():
     """[runner] re_review: delta (the default: a review after a retry reads only the findings it was sent back with and
     the change since, unless that change is big: review_scope) or full (it reads the whole pull request again)."""
@@ -865,6 +1004,46 @@ def check_ready(name):
             output = output.replace(os.environ[k], "***")
     tail = " | ".join(line.strip() for line in output.strip().splitlines()[-3:])
     raise RuntimeError(f'agent "{name}" is not ready: `{cmd}` {result}: {tail[-200:]}')
+
+
+def fallback_agents():
+    """[runner] fallback: the agents, in order, a run goes to when the card's own agent is not ready ([check])."""
+    names = [n for n in re.split(r"[\s,]+", config()["runner"].get("fallback", "")) if n]
+    for name in names:
+        if not config().has_option("agents", name):
+            raise RuntimeError(f'unknown agent "{name}" in [runner] fallback in {home(CONFIG)}')
+    return names
+
+
+def ready_agent(name):
+    """(agent, why): name when its [check] passes (why = ""), else the first [runner] fallback agent whose check
+    passes, with why = name's own failure. None ready: raise name's failure, the fallbacks tried named after it."""
+    others = fallback_agents()  # a typo is told on every start, not only on the day name is logged out
+    try:
+        check_ready(name)
+        return name, ""
+    except RuntimeError as e:
+        why = str(e)
+    tried = []
+    for other in others:
+        if other == name:
+            continue
+        try:
+            check_ready(other)
+            return other, why
+        except RuntimeError:
+            tried.append(other)
+    raise RuntimeError(why + (f"; [runner] fallback {', '.join(tried)}: not ready either" if tried else ""))
+
+
+def tell_fallback(t, wanted, why):
+    """Say on the Issue and in EVENTS that the run went to t["agent"] in place of the card's agent. The card keeps its
+    agent: the next run tries it first again. A failing comment never costs the run."""
+    reason = f'{wanted} is not ready, so {t["agent"]} runs it ([runner] fallback): {why}'
+    with contextlib.suppress(RuntimeError, OSError):
+        comment(t, f"{AGENT_MARK}\n\n## Agent\n\n{reason}\n\nThe card keeps agent {wanted}: the next run tries it "
+                   f"first. Log {wanted} in again, or set the card's agent to {t['agent']}.\n")
+    emit(t, "agent fallback", reason=reason)
 
 
 def sandbox_mode():
@@ -967,13 +1146,24 @@ def as_agent(argv, cwd="/", keep=()):
             *([f"--preserve-env={','.join(keep)}"] if keep else []), "--", *map(str, argv)]
 
 
+GIT_NETWORK = ("fetch", "push", "ls-remote", "pull", "clone")
+
+
+def git_wait(args):
+    """How long a git call may take: the ones that talk to GitHub get NET_SECONDS (a clone, 5 times that), the
+    local ones no limit."""
+    sub = next((a for a in map(str, args) if not a.startswith("-")), "")
+    return NET_SECONDS * (5 if sub == "clone" else 1) if sub in GIT_NETWORK else None
+
+
 def git_shared(d, *args, check=False):
     """git on one of task-hub's clones or worktrees. With [sandbox] on, the agent can write those, config and hooks
     included, so git runs as the agent's user: what it set up runs with no more rights than the agent had."""
+    wait = git_wait(args)
     if sandbox_mode() == "off":
         refuse_after_user()
-        return run("git", "-C", d, *args, check=check)
-    return run(*as_agent(["git", "-C", d, *args]), check=check)
+        return run("git", "-C", d, *args, check=check, timeout=wait)
+    return run(*as_agent(["git", "-C", d, *args]), check=check, timeout=wait)
 
 
 def shared_read(path):
@@ -1027,7 +1217,7 @@ BOARD_CHANGES = {("project", "item-edit"), ("project", "item-add"), ("project", 
 
 def gh(*args):
     try:
-        r = run(GH, *args)
+        r = run(GH, *args, timeout=NET_SECONDS)
     except FileNotFoundError:
         raise RuntimeError(f"gh not found ({GH})") from None
     finally:  # every board change goes through here; stamped even on a failure, which may have changed it anyway
@@ -1262,6 +1452,8 @@ def tasks(include_done=False, max_age=0):
                           for n in (content.get("blockedBy") or {}).get("nodes") or [] if n]}
         t["mentioned"] = mentioned_blockers(content.get("body") or "")
         t["autopilot_off"] = bool(re.search(AUTOPILOT_OFF, content.get("body") or ""))
+        t["review_mode"] = goal_setting(content.get("body"), "review", REVIEW_MODES)  # over [runner] review_mode
+        t["readiness_mode"] = goal_setting(content.get("body"), "readiness", READINESS_MODES)  # only stricter (card_readiness)
         t["goal_hash"] = goal_hash(content.get("body") or "")  # a readiness verdict counts for this Goal only
         result.append({**load_run(t["id"]), **t})
     statuses = {t["id"]: t["status"] for t in result}
@@ -1936,19 +2128,45 @@ def ensure_clone(repo):
         if sandbox_mode() != "off":  # the agent's user makes it, and signs in with its own gh (docs/sandbox.md)
             run(*as_agent(["mkdir", "-p", "--", d.parent]), check=True)
             run(*as_agent(["git", "clone", "-q", url.format(repo=repo) if url else f"https://github.com/{repo}.git",
-                           d], cwd=d.parent), check=True)
+                           d], cwd=d.parent), check=True, timeout=git_wait(["clone"]))
         elif url:
             d.parent.mkdir(parents=True, exist_ok=True)
-            run("git", "clone", "-q", url.format(repo=repo), d, check=True)
+            run("git", "clone", "-q", url.format(repo=repo), d, check=True, timeout=git_wait(["clone"]))
         else:
             d.parent.mkdir(parents=True, exist_ok=True)
             # HTTPS authenticated by gh, set on this clone only: works without SSH keys and
             # leaves the user's global git config alone
             run("git", "clone", "-q", "-c", "credential.helper=", "-c", f"credential.helper=!{GH} auth git-credential",
-                f"https://github.com/{repo}.git", d, check=True)
+                f"https://github.com/{repo}.git", d, check=True, timeout=git_wait(["clone"]))
+    if sys.platform == "darwin" and git_shared(d, "config", "--get", "core.precomposeunicode").stdout.strip() != "false":
+        # git on macOS reads the names on disk as NFC (git clone sets this): a file the repo tracks under its NFD name
+        # then looks untracked, and `add -A` adds it once more under its NFC name. Set on every clone, old ones too
+        git_shared(d, "config", "core.precomposeunicode", "false", check=True)
     git_shared(d, "fetch", "-q", "--prune", "origin", check=True)
     git_shared(d, "remote", "set-head", "origin", "--auto")
     return d
+
+
+def stage_all(wt):
+    """git add -A in a worktree; the paths left out again (lld.md, Unicode names on macOS). macOS takes a name in NFC
+    and the same name in NFD as one file, so a new path that differs from one the index already has only in that
+    form is never a file the agent made: it is that file again (precomposeunicode on, or a file deleted and made anew
+    under the other form). It is taken out of the index; the tracked name keeps the file's content."""
+    git_shared(wt, "add", "-A", check=True)
+    if sys.platform != "darwin":
+        return []
+    raw = ("-c", "core.precomposeunicode=false")  # names as the index has them, and argv not turned into NFC
+    added = [p for p in git_shared(wt, *raw, "diff", "--cached", "--name-only", "--diff-filter=A", "--no-renames", "-z",
+                                   "HEAD", "--").stdout.split("\0") if p and not p.isascii()]
+    if not added:
+        return []
+    new = set(added)
+    tracked = {unicodedata.normalize("NFC", p): p for p in git_shared(wt, *raw, "ls-files", "-z").stdout.split("\0")
+               if p and not p.isascii() and p not in new}
+    twins = [p for p in added if unicodedata.normalize("NFC", p) in tracked]
+    if twins:
+        git_shared(wt, *raw, "update-index", "--force-remove", "--", *twins, check=True)
+    return twins
 
 
 def check_base(base):
@@ -2324,8 +2542,10 @@ def launch(t):
         re_review()
         light_review()
     check_sandbox()
-    for name in dict.fromkeys([t["agent"], helper_agent(t, "reviewer"), helper_agent(t, "replanner")]):
-        if name:  # before the worktree and before any credit is spent
+    wanted = t["agent"]  # before the worktree and before any credit is spent; a reviewer of "agent" follows it
+    t["agent"], passed_over = ready_agent(wanted)
+    for name in dict.fromkeys([helper_agent(t, "reviewer"), helper_agent(t, "replanner")]):
+        if name and name != t["agent"]:
             check_ready(name)
     wt = ensure_worktree(t)
     copy_env_files(t, wt)
@@ -2335,8 +2555,10 @@ def launch(t):
     t["stage"] = "preparing"
     prompt_file(t).parent.mkdir(parents=True, exist_ok=True)
     i = issue(t)
-    # a re-run: since this machine's last start, or the last report (the run was on another machine); a first run, none
-    since = earlier.get("started") or i["reported"]
+    # a re-run: since this machine's last start, or the last report (the run was on another machine); a first run, none.
+    # A start whose `_run` never began (its move to In progress timed out) told no one: from where that start read
+    since = (earlier.get("comments_since", "") if never_ran(earlier) else earlier.get("started")) or i["reported"]
+    t["comments_since"] = since
     comments = comments_text(human_comments({**t, "pr": earlier.get("pr", "")}, since)) if since else ""
     t["research"] = "yes" if i["research"] else ""
     write_rules(t, wt, i["body"])
@@ -2359,6 +2581,8 @@ def launch(t):
     # the last run's: a resume reads them only from this run
     for f in (retry_file(t), review_state_file(t), finish_file(t), held_report_file(t)):
         f.unlink(missing_ok=True)
+    if passed_over:
+        tell_fallback(t, wanted, passed_over)
     start_run(t, IN_PROGRESS)
 
 
@@ -2477,12 +2701,23 @@ def stopped_reason(t, why):
     return f"the run stopped unexpectedly; {why}"
 
 
-def relaunch(t):
+def never_ran(t):
+    """A run record whose `_run` never began: launched, its pid never recorded, and not resumed yet. Its start timed
+    out on GitHub (sync), so its agent never ran: starting it again is no resume (MAX_RESUMES), and its people's
+    comments are still to be told (launch)."""
+    return t.get("stage") == "preparing" and not t.get("pid") and not t.get("resumed_at")
+
+
+def relaunch(t, counted=True):
     """Start a run that stopped unexpectedly again, once, from its stage. The caller holds launch_lock and has
-    checked that the run is not alive, as for launch and launch_fix: then no one else writes its record."""
+    checked that the run is not alive, as for launch and launch_fix: then no one else writes its record.
+    counted: False for a run whose agent never ran (never_ran), which keeps its one resume."""
     stop_left_agent(t)
     why = t.get("interrupted") or "the run process is gone"
-    note_resume(t, t["stage"], why)
+    if counted:
+        note_resume(t, t["stage"], why)
+    else:
+        t["interrupted"] = why
     t.update(resume_stage=t["stage"], resumed_at=now(), pid="")
     save_run(t)
     emit(t, "resumed", stage=t["stage"], reason=why)
@@ -2753,11 +2988,56 @@ def elapsed_seconds(etime):
     return int(days or 0) * 86400 + parts[0] * 3600 + parts[1] * 60 + parts[2]
 
 
-def resume_prompt(prompt, stage, why):
+def resume_prompt(prompt, stage, why, notes=""):
     """The prompt of an agent started again after it was cut short: all of its first prompt, then # Resumed
-    (worker/PROMPT.md), enough to work from without the conversation, which the agent may not have kept."""
+    (worker/PROMPT.md), enough to work from without the conversation, which the agent may not have kept, then its
+    own notes (read_notes) if it left any."""
     return "\n".join([prompt.rstrip("\n"), "", instruction_parts(WORKER_PROMPT)[2], "",
-                      f"It stopped during: {stage} ({interrupted_text(why)})", ""])
+                      f"It stopped during: {stage} ({interrupted_text(why)})", "", *notes_section(notes)])
+
+
+def read_notes(t):
+    """The agent's working notes (NOTES_FILE) for a prompt: "" when there are none, they are empty, or unreadable;
+    read as the agent's user ([sandbox] on) like its report; control characters dropped, cut at NOTES_LIMIT."""
+    try:
+        text = agent_file(Path(t["worktree"]) / NOTES_FILE) or ""
+    except OSError:
+        return ""
+    text = "".join(c for c in text if c in "\n\t" or c >= " ").strip()
+    return text if len(text) <= NOTES_LIMIT else text[:NOTES_LIMIT].rstrip() + f"\n(cut at {NOTES_LIMIT} characters)"
+
+
+def notes_section(notes):
+    """The lines that give an agent its own earlier notes ([] for none)."""
+    if not notes:
+        return []
+    return ["# Your notes from before", "",
+            f"You wrote these in {NOTES_FILE} before the run stopped. If they disagree with `git diff` or the files,"
+            " the files are right.", "", notes, ""]
+
+
+def held_notes_file(t):
+    """The agent's notes while a reviewer runs (hide_notes): out of the worktree the reviewer inspects."""
+    return DATA / "prompts" / f"{t['id']}-notes.md"
+
+
+def hide_notes(t):
+    """Move the notes out of the worktree until unhide_notes: a reviewer must not be led by the agent's thinking, and
+    would find the file with one `ls -a`. The bytes are kept as they are."""
+    wt = Path(t["worktree"])
+    data = shared_read(wt / NOTES_FILE)
+    if data is not None:
+        held_notes_file(t).parent.mkdir(parents=True, exist_ok=True)
+        held_notes_file(t).write_bytes(data)
+        shared_unlink(wt / NOTES_FILE)
+
+
+def unhide_notes(t):
+    """Put back the notes hide_notes moved out; also those a run cut short during a review left there."""
+    held = held_notes_file(t)
+    if held.exists():
+        shared_write(Path(t["worktree"]) / NOTES_FILE, held.read_bytes())
+        held.unlink()
 
 
 def prompt_file(t):
@@ -2846,7 +3126,7 @@ def build_prompt(t, i, comments=""):
 def staged_diff(t):
     """The whole PR as it will be pushed: all files, new ones included, from where the branch left its base."""
     wt = t["worktree"]
-    git_shared(wt, "add", "-A", check=True)
+    stage_all(wt)
     fork = git_shared(wt, "merge-base", base_ref(t, wt), "HEAD").stdout.strip() or "HEAD"
     return git_shared(wt, "diff", "--cached", fork, "--").stdout
 
@@ -2854,7 +3134,7 @@ def staged_diff(t):
 def pr_files(t):
     """The paths the whole PR changes (staged_diff): added, changed, deleted, and both sides of a rename."""
     wt = t["worktree"]
-    git_shared(wt, "add", "-A", check=True)
+    stage_all(wt)
     fork = git_shared(wt, "merge-base", base_ref(t, wt), "HEAD").stdout.strip() or "HEAD"
     return [p for p in git_shared(wt, "diff", "--cached", "--name-only", "--no-renames", "-z", fork, "--")
             .stdout.split("\0") if p]
@@ -2896,7 +3176,7 @@ def branch_compare(t, base):
 
 def snapshot(wt):
     """Everything in the worktree, staged, as (tree, HEAD): what a read-only helper must leave as it found it."""
-    git_shared(wt, "add", "-A", check=True)
+    stage_all(wt)
     return (git_shared(wt, "write-tree", check=True).stdout.strip(),
             git_shared(wt, "rev-parse", "HEAD", check=True).stdout.strip())
 
@@ -4031,11 +4311,13 @@ def run_review(t, report, say, usage=None, state=None):
     set_stage(t, "review")
     i = issue(t)
     comments = comments_file(t).read_text().strip() if comments_file(t).exists() else ""
-    # a research task's report is its deliverable: a review without it would have nothing to judge
-    mode = "agent" if t.get("research") else review_mode()
+    # a research task's report is its deliverable: a review without it would have nothing to judge. Otherwise the
+    # Goal's `Review:` line, as the Goal reads now, over [runner] review_mode
+    mode = "agent" if t.get("research") else goal_setting(i["body"], "review", REVIEW_MODES) or review_mode()
 
     def launch(prompt, label, hide=mode == "goldfish"):
         shared_unlink(wt / REVIEW_FILE)
+        hide_notes(t)  # in every review mode
         if hide:  # out of the prompt, and out of the worktree the auditor (light reviewer, re-reviewer) inspects
             hide_report(t)
         try:
@@ -4044,6 +4326,7 @@ def run_review(t, report, say, usage=None, state=None):
             return review_result(label, code, release_snapshot(t, snap), agent_file(wt / REVIEW_FILE))
         finally:
             unhide_report(t)
+            unhide_notes(t)
     sent = state.get("sent", [])
     scope, note, since = review_scope(t, state)
     light = light_scope(t) if scope == "full" else ""
@@ -4205,7 +4488,7 @@ def plural(n, one, many):
 
 def staged_tree(wt):
     """The worktree as git would commit it now: a tree object, to measure what the next agent changes in it."""
-    git_shared(wt, "add", "-A", check=True)
+    stage_all(wt)
     return git_shared(wt, "write-tree", check=True).stdout.strip()
 
 
@@ -4216,7 +4499,7 @@ def changed_lines(wt, tree):
 
 def change_size(wt, tree):
     """(changed_lines, the number of files changed) in the worktree since tree; None when git cannot tell."""
-    git_shared(wt, "add", "-A", check=True)
+    stage_all(wt)
     numstat = git_shared(wt, "diff", "--cached", "--numstat", tree, "--")
     if numstat.returncode:
         return None
@@ -4231,7 +4514,10 @@ def run_worker(t, prompt, stage, label, say, record, resumed_why=""):
     resumed_why: this `_run` was itself started again (relaunch) to go on with it, cut short for that reason."""
     if resumed_why:
         return run_resumed_worker(t, prompt, stage, label, say, record, resumed_why)
-    code = run_agent_process(t["agent"], prompt, Path(t["worktree"]), say, label, record["usage"], t,
+    first = prompt  # a resume goes on from the prompt without these notes: it reads the notes as they are then
+    if stage == "agent":  # notes already there are an earlier run's that ended without a report
+        first = "\n".join([prompt.rstrip("\n"), "", *notes_section(read_notes(t))])
+    code = run_agent_process(t["agent"], first, Path(t["worktree"]), say, label, record["usage"], t,
                              session=start_session(t, stage))
     # Windows: an exit code never says a signal ended it
     if WINDOWS or code >= 0 or t.get("agent_stopped") or int(t.get("resumes") or 0) >= MAX_RESUMES:
@@ -4256,7 +4542,7 @@ def run_resumed_worker(t, prompt, stage, label, say, record, why):
     The resume command gets the {session} of the launch cut short at stage (none recorded: a new one); [agents]
     <agent>, a new session, always a new one: claude's --session-id refuses one in use."""
     wt = Path(t["worktree"])
-    text = resume_prompt(prompt, stage, why)
+    text = resume_prompt(prompt, stage, why, read_notes(t))
     session = t.get("session") if t.get("session_role") == stage and has_resume_command(t["agent"]) else ""
     code = run_agent_process(t["agent"], text, wt, say, f"{label}, resumed", record["usage"], t, resume=True,
                              session=session or start_session(t, stage))
@@ -4353,7 +4639,7 @@ def run_replan(t, report, say, usage=None):
     elif decision == "human":
         question = (section(text, "For the human").splitlines() or [""])[0] or blocked
         details = [note] * bool(note) + [f"### Question for you\n\n{question}",
-                                          "Answer in the Goal, then move the card to Ready."]
+                                          "Answer with `task send-back <id> \"text\"`, or in the Goal and then move the card to Ready."]
     elif decision == "goal-conflict":
         details = [f"### Proposed goal change\n\n{section(text, 'Proposed goal change')}",
                    "Edit the Goal if you agree, then move the card to Ready."]
@@ -4512,12 +4798,15 @@ def readiness_gate(board_, mode, repos=(), read=True, errors=None):
     reason in its waits_for as a blocker's would be, so it is neither started nor moved to Ready.
     read: the Issue's comments and labels are read (one call) when the card's Goal or the card itself changed since
     the last read (`task`, `task watch`); False for the read-only `task list`, which shows what was last read.
+    A card's own `Readiness:` line (t["readiness_mode"]) can only make [runner] readiness stricter (card_readiness).
     Off: nothing is read, and nothing changes. task-hub never moves a card for its readiness."""
-    if mode == "off":
+    if all(card_readiness(t, mode) == "off" for t in board_):
         return
     cards = readiness_cards()
     for t in board_:
         if t["status"] != READY and not (t["status"] == BACKLOG and (t.get("repo") or "").lower() in repos):
+            continue
+        if card_readiness(t, mode) == "off":
             continue
         key = f"{t['goal_hash']} {t.get('updated') or ''}"  # a field set by `task check` elsewhere moves updatedAt
         entry = cards.get(t["id"])
@@ -4532,9 +4821,15 @@ def readiness_gate(board_, mode, repos=(), read=True, errors=None):
                          "hash": i["readiness"].get("hash", "")}
                 note_readiness(t["id"], entry)
         t["readiness"] = readiness_of(t, entry)
-        if mode == "require" and t["readiness"] not in ("GO", "research"):
+        if card_readiness(t, mode) == "require" and t["readiness"] not in ("GO", "research"):
             t["waits_for"] = ", ".join(filter(None, [t["waits_for"], f"readiness: {READINESS_WHY[t['readiness']]} "
                                                                      f"(`task check {t['id']}`)"]))
+
+
+def card_readiness(t, mode):
+    """The card's readiness mode: the stricter of its Goal's `Readiness:` line and mode ([runner] readiness). A line
+    only tightens the gate: anyone who can edit the Issue could otherwise take a card past `require` (decision 44)."""
+    return max(t.get("readiness_mode") or mode, mode, key=READINESS_MODES.index)
 
 
 def set_readiness(t, verdict):
@@ -4797,7 +5092,7 @@ def cmd_review(a):
     if not re.fullmatch(r"[\w.-]+/[\w.-]+", t.get("repo") or ""):
         fail('the card has no valid "Target repo" (owner/name)')
     try:
-        mode = a["mode"] or review_mode()
+        mode = a["mode"] or t.get("review_mode") or review_mode()
     except RuntimeError as e:
         fail(str(e))
     if mode == "agent" and not a["report_file"]:
@@ -4964,6 +5259,7 @@ def run_task(t, say):
     for name in (REPORT_FILE, REVIEW_FILE, REPLAN_FILE):
         if not (name == REPORT_FILE and stage in ("review", "finishing")):  # there, the report is the agent's
             shared_unlink(wt / name)
+    unhide_notes(t)  # a run cut short during a review had moved them out
     if stage in ("review", "finishing"):
         unhide_report(t)  # a run cut short while a Goldfish auditor or a light reviewer ran had moved it out
     else:
@@ -5034,6 +5330,8 @@ def run_task(t, say):
                         again=stage == "finishing", review_verdict=record["review_verdict"])
         record.update(pr_size(t, wt))
         shared_unlink(wt / REPORT_FILE)  # only once it is safely on GitHub
+        if report.strip():  # a run that ended without a report keeps its notes for the next start
+            shared_unlink(wt / NOTES_FILE)
         if status == BLOCKED:
             record["blocked_by"] = ("no report" if not report.strip() else "review" if review_blocked
                                     else "agent" if AgentReport(report).blocked else "no changes")
@@ -5095,7 +5393,9 @@ def finish(t, report, code, say, auto_review="", blocked_override="", again=Fals
     review_verdict: the run's last automated review for the Review field (set_review; "": none, cleared)."""
     parsed = AgentReport(report, auto_review=auto_review)
     wt = t["worktree"]
-    git_shared(wt, "add", "-A", check=True)
+    twins = stage_all(wt)
+    if twins:
+        say(f"== left out {', '.join(twins)}: each is a file the repo tracks, under its other Unicode form (NFC/NFD)")
     if git_shared(wt, "diff", "--cached", "--quiet").returncode != 0:
         git_shared(wt, "commit", "-q", "-m", f"task {t['id']}: {t['title']}", check=True)
     base = base_ref(t, wt)
@@ -5117,6 +5417,9 @@ def finish(t, report, code, say, auto_review="", blocked_override="", again=Fals
         parsed.blocked = blocked_override
     elif not parsed.blocked and not ahead and not t.get("research"):  # a research task's report is its result
         parsed.blocked = "agent wrote a report but changed no files"
+    if parsed.blocked_text.strip() != parsed.blocked and not choice_lines(parsed.blocked_text) \
+            and re.search(r"(?m)^\d+\.\s", parsed.blocked_text):
+        say("== the numbered options under `## Blocked` do not read as 2 or 3 choices: shown as text, no choice to answer")
     head = ""
     if ahead:
         if sandbox_mode() == "off":
@@ -5614,7 +5917,8 @@ def pr_view(url):
 def pr_checks(url, required):
     """The PR's checks as [{name, bucket, link}] (bucket: pass, fail, pending, skipping or cancel); [] when it has none."""
     try:
-        r = run(GH, "pr", "checks", url, *(["--required"] if required else []), "--json", "name,bucket,link")
+        r = run(GH, "pr", "checks", url, *(["--required"] if required else []), "--json", "name,bucket,link",
+                timeout=NET_SECONDS)
     except FileNotFoundError:
         raise RuntimeError(f"gh not found ({GH})") from None
     if r.stdout.strip():  # it exits 8 while one is pending and 1 when one failed: the JSON says which
@@ -5927,7 +6231,7 @@ def ci_failed(t, e, pr, settings, failed, checks, in_time):
         return f"waiting for {', '.join(pending)} before running the failed checks again"
     for run_id in ids:
         try:
-            r = run(GH, "run", "rerun", run_id, "--failed", "--repo", e["repo"])
+            r = run(GH, "run", "rerun", run_id, "--failed", "--repo", e["repo"], timeout=NET_SECONDS)
         except FileNotFoundError:
             raise RuntimeError(f"gh not found ({GH})") from None
         if r.returncode != 0:  # no permission, a run too old: blocked, as without rerun
@@ -5950,10 +6254,17 @@ def failed_tests(repo, failed):
     for c in failed:
         if not (m := ACTIONS_JOB.match(c.get("link") or "")):
             continue
+        url = f"repos/{repo}/actions/jobs/{m[1]}/logs"
         try:
-            r = run(GH, "api", f"repos/{repo}/actions/jobs/{m[1]}/logs")
+            # gh 2.101 refuses a log with terminal escape sequences (exit 1) unless told otherwise; test_names strips
+            # them. A gh that does not know the flag fails the same way, so ask again without it.
+            r = run(GH, "api", url, "--allow-escape-sequences", timeout=NET_SECONDS)
+            if r.returncode != 0 and "--allow-escape-sequences" in (r.stderr or ""):
+                r = run(GH, "api", url, timeout=NET_SECONDS)
         except FileNotFoundError:
             break
+        except RuntimeError:  # no answer: the rerun goes on without the names
+            continue
         if r.returncode == 0:
             names += test_names(r.stdout)
     return list(dict.fromkeys(names))[:FAILED_TESTS_KEPT]
@@ -6210,7 +6521,7 @@ def push_revert(repo_dir, base, sha, branch):
         if r.returncode != 0:
             run("git", "-C", wt, "revert", "--abort")
             return f"git revert -m 1 {sha[:12]} failed: {git_said(r)}"
-        r = run("git", "-C", wt, "push", "-q", "origin", f"HEAD:refs/heads/{branch}")  # a new branch, never the base
+        r = run("git", "-C", wt, "push", "-q", "origin", f"HEAD:refs/heads/{branch}", timeout=NET_SECONDS)  # a new branch, never the base
         return "" if r.returncode == 0 else f"pushing {branch} failed: {git_said(r)}"
     finally:
         run("git", "-C", repo_dir, "worktree", "remove", "--force", wt)
@@ -6245,7 +6556,10 @@ def launch_fix(t, base, head):
     t["agent"] = t.get("agent") or config()["runner"]["agent"]
     if not config().has_option("agents", t["agent"]):
         raise RuntimeError(f'unknown agent "{t["agent"]}" on the card')
-    check_ready(t["agent"])
+    wanted = t["agent"]
+    t["agent"], passed_over = ready_agent(wanted)
+    if passed_over:
+        tell_fallback(t, wanted, passed_over)
     wt = merge_worktree(t, head)
     LOGS.mkdir(parents=True, exist_ok=True)
     # `started` stays the last run's: a re-run's prompt gets the comments since then, the review of the PR included
@@ -6338,7 +6652,7 @@ def fix_conflicts(t, wt, base, say):
         if not merging():
             return "the conflict fixer ended the merge itself (a commit, an abort or a reset); task-hub makes the " \
                    "merge commit", report, conflicted, False
-        git_shared(wt, "add", "-A", check=True)
+        stage_all(wt)
         left = unmerged(wt) + [f for f in conflicted
                                if re.search(CONFLICT_MARKER, (shared_read(wt / f) or b"").decode(errors="replace"))]
         if left:
@@ -6408,7 +6722,7 @@ def sync(started_here=False):
                     report_comment(t, blocked=reason)
                     set_status(t, BLOCKED, reason=reason)
             elif before == IN_PROGRESS and not alive(t):
-                why = resumable(t) if t.get("started") else "no run here"
+                why = resumable(t, counted=not never_ran(t)) if t.get("started") else "no run here"
                 why = why and f"not resumed: {why}"
                 if not why:  # once (MAX_RESUMES): it goes on from its stage, and the card stays In progress
                     with launch_lock(t["id"]) as mine:
@@ -6417,11 +6731,11 @@ def sync(started_here=False):
                         # board was read (it finished, or another task-hub resumed it): the next check decides
                         if not mine or alive(run_) or any(run_.get(k) != t.get(k) for k in ("stage", "resumes", "pid")):
                             continue
-                        why = resumable(run_)  # again, now that no one else can start it
+                        why = resumable(run_, counted=not never_ran(run_))  # again, now that no one else can start it
                         why = why and f"not resumed: {why}"
                         if not why:
                             try:
-                                relaunch(run_)
+                                relaunch(run_, counted=not never_ran(run_))
                                 lines.append(f"resumed: task {t['id']} at {run_['resume_stage']} "
                                              f"({run_['interrupted']}), once")
                                 continue
@@ -6498,6 +6812,9 @@ def sync(started_here=False):
             # still holding the lock: no other start sees the card Ready in between. OSError and ValueError too (a
             # file in the way, a read-only copy): the card is blocked with why, instead of ending a watch that would
             # fail on it again after every restart, and start no other card
+            except NetTimeout as e:  # no answer, not a refusal: the card may have moved already; the next check reads it
+                lines.append(f"error: task {t['id']} not started, no answer from GitHub: {e}")
+                continue
             except (RuntimeError, OSError, ValueError) as e:
                 record_run({"id": t["id"], "title": t["title"], "repo": t.get("repo", ""),
                             "agent": t.get("agent", ""), "started": now(), "finished": now(), "seconds": 0,
@@ -6510,7 +6827,7 @@ def sync(started_here=False):
         started.append({"id": t["id"], "agent": t["agent"],
                         "where": f"herdr tab {t['tab']}" if t["tab"] else
                         f"herdr workspace {t['workspace']}" if t["workspace"] else home(t["log"])})
-        if readiness == "warn" and t.get("readiness") not in ("GO", "research"):  # started anyway: only said
+        if card_readiness(t, readiness) == "warn" and t.get("readiness") not in ("GO", "research"):  # only said
             why = f"started without a GO for its current Goal: {READINESS_WHY[t.get('readiness') or 'unknown']}"
             emit(t, "readiness", reason=why)
             lines.append(f"readiness: task {t['id']} {why} (`task check {t['id']}`)")
@@ -6566,6 +6883,23 @@ def all_events():
             if isinstance(e, dict) and e.get("event"):
                 events.append(e)
     return events
+
+
+def asked(tid):
+    """The question the card waits on: its newest Status event when that is a Blocked with choices (the agent's
+    `## Blocked`, read by choices_of), else None. Any later Status, or another reason for Blocked, ends it."""
+    last = next((e for e in reversed(all_events()) if e.get("id") == tid and e["event"] in StatusLifecycle.all), None)
+    d = (last or {}).get("digest") or {}
+    if not last or last["event"] != BLOCKED or not isinstance(d.get("choices"), list) or len(d["choices"]) < 2:
+        return None
+    return {"time": last["time"], "question": d.get("reason") or last.get("reason") or "", "choices": d["choices"]}
+
+
+def answer_text(question, choice, extra=""):
+    """The comment that answers `question` with option `choice` (1-based, as asked() lists them) plus a note."""
+    picked = re.sub(r"^\d+\.\s+", "", question["choices"][choice - 1])
+    picked = picked[:-len(RECOMMENDED)] if picked.endswith(RECOMMENDED) else picked
+    return "\n\n".join([f"Answer: {choice}. {picked}", f"Question: {question['question']}"] + [extra] * bool(extra))
 
 
 def left_backlog():
@@ -7179,17 +7513,45 @@ def installed_extension(cli):
     return ""
 
 
-def kiro_extension(tag):
+def is_kiro_cli(cli):
+    """Whether this IDE CLI is Kiro's (`kiro`, or any CLI inside Kiro.app), not VS Code's."""
+    return Path(cli).stem.lower() == "kiro" or "/kiro.app/" in str(cli).replace("\\", "/").lower()
+
+
+def recorded_extension():
+    """The extension the installer put in Kiro ("<id>@<tag>" in install-manifest.json), or "" when it never did."""
+    try:
+        return str((json.loads(INSTALL_MANIFEST.read_text()).get("installed") or {}).get("kiro-extension") or "")
+    except (OSError, ValueError, AttributeError):
+        return ""
+
+
+def kiro_extension_run(tag, missing=False):
     """Install the board extension of release tag (its .vsix on the GitHub release, built by the release workflow)
-    in each IDE that has an older one. Lines for the person; never fails `task update` (the board view only waits for
-    the next one). An IDE without the extension is left alone: nothing is installed that was not."""
+    in each IDE that has an older one. Returns (lines for the person, the record for the installer's manifest or "").
+    Never fails `task update` (the board view only waits for the next one). With missing (the installers' call), Kiro
+    without the extension gets it too, unless the manifest says the installer put it there once, or Kiro had it
+    before (EXTENSION_SEEN: one the person put in by hand, which the manifest does not own): then the person removed
+    it, and it stays removed. VS Code never gets one that was not there."""
     version = tag.removeprefix("v")
-    olds = [(cli, v) for cli in ide_clis() if (v := installed_extension(cli))
-            and (version_key(v) or (0, 0, 0)) < version_key(version)]
-    if not olds:
-        return []
     asset = f"task-hub-board-{version}.vsix"
     by_hand = f"install {asset} from {releases_url(tag)} by hand (docs/kiro-ide.md)"
+    clis = ide_clis()
+    if missing and not any(is_kiro_cli(c) for c in clis):
+        return [f"kiro_extension: Kiro was not found, so the board extension was not installed; after installing Kiro, "
+                f"{by_hand}"], ""
+    recorded = (recorded_extension() or EXTENSION_SEEN.exists()) if missing else ""
+    todo = []  # (cli, old version; "" for none)
+    for cli in clis:
+        v = installed_extension(cli)
+        if v and is_kiro_cli(cli):
+            see_extension()
+        if v and (version_key(v) or (0, 0, 0)) < version_key(version):
+            todo.append((cli, v))
+        elif not v and missing and is_kiro_cli(cli) and not recorded:
+            todo.append((cli, ""))
+    if not todo:
+        return [], ""
     import tempfile
     folder = Path(tempfile.mkdtemp(prefix="task-hub-vsix-"))
     try:
@@ -7201,24 +7563,46 @@ def kiro_extension(tag):
             why = f"{type(e).__name__}: {e}"
         vsix = folder / asset
         if why or not vsix.is_file():
-            return [f"kiro_extension: could not download {asset} ({why or 'not on the release'}); {by_hand}"]
-        lines = []
-        for cli, old in olds:
+            return [f"kiro_extension: could not download {asset} ({why or 'not on the release'}); {by_hand}"], ""
+        lines, record = [], ""
+        for cli, old in todo:
             code, said = ide_cli(cli, "--install-extension", str(vsix), "--force")
             if code == 0:
-                lines.append(f"kiro_extension: {old} -> {version} in {cli}; reload the window to use it "
-                             "(Developer: Reload Window)")
+                what = f"{old} -> {version}" if old else f"{version} installed"
+                lines.append(f"kiro_extension: {what} in {cli}; reload the window to use it (Developer: Reload Window)")
+                if is_kiro_cli(cli):
+                    see_extension()
+                if is_kiro_cli(cli) and (not old or recorded_extension()):
+                    record = f"{EXTENSION_ID}@{tag}"
             else:
                 lines.append(f"kiro_extension: could not install it in {cli} ({(said.splitlines() or ['no output'])[-1]}); "
                              f"{by_hand}")
-        return lines
+        return lines, record
     finally:
         shutil.rmtree(folder, ignore_errors=True)
 
 
-def cmd_kiro_extension(_):
-    """`task _kiro-extension`: the installers' step (kiro/install.sh, windows/install.ps1), with this clone's release."""
-    lines = kiro_extension(f"v{VERSION}")
+def see_extension():
+    """Remember that Kiro has had the board extension (EXTENSION_SEEN). Never fails the update or setup."""
+    try:
+        STATE.mkdir(parents=True, exist_ok=True)
+        EXTENSION_SEEN.touch()
+    except OSError:
+        pass
+
+
+def kiro_extension(tag):
+    """kiro_extension_run's lines, for `task update`: only an extension that is already there is made newer."""
+    return kiro_extension_run(tag)[0]
+
+
+def cmd_kiro_extension(a):
+    """`task _kiro-extension`: the installers' step (kiro/install.sh, windows/install.ps1), with this clone's release.
+    --install-missing (the easy setup): Kiro without the extension gets it too, and the record line is for the
+    installer's manifest."""
+    lines, record = kiro_extension_run(f"v{VERSION}", missing=a["install_missing"])
+    if record:
+        lines.append(f"kiro_extension_record: {record}")
     if lines:  # nothing at all otherwise: the installer shows only what was done
         out(*lines)
 
@@ -7314,10 +7698,12 @@ def review_findings(board_):
 
 
 def list_lines(board_):
-    """`task list`'s lines; the row of board_[i] is line i + 2. A readiness column only with [runner] readiness on, a
-    review column only when the Project has the Review field (a run's review makes it)."""
+    """`task list`'s lines; the row of board_[i] is line i + 2. A readiness column only with readiness on, in [runner]
+    or a card's Goal, a review column only when the Project has the Review field (a run's review makes it)."""
     counts = {s: sum(t["status"] == s for t in board_) for s in STATUSES if s != DONE}
-    cols = ["id", "title", "status", "repo", "agent", "waits_for", *["readiness"] * (readiness_mode() != "off"),
+    mode = readiness_mode()
+    cols = ["id", "title", "status", "repo", "agent", "waits_for",
+            *["readiness"] * any(card_readiness(t, mode) != "off" for t in board_),
             *["review"] * bool(board(saved_ok=True).get("review"))]
     return ["counts: " + ", ".join(f"{s}={n}" for s, n in counts.items()),
             *(table("tasks", [{**t, "status": shown_status(t)} for t in board_], cols)
@@ -8420,12 +8806,14 @@ def cmd_start(a):
         *([f"  waits_for: {t['waits_for']} (it starts by itself once they are done)"] if t["waits_for"] else []), *lines)
 
 
-def comment_text(a, name):
-    """The text of `task comment` and `task send-back`: the argument, `--file path`, or `-` (or `--file -`) for
+def comment_text(a, name, optional=False):
+    """The text of `task comment` and `task send-back` (optional: "" when none is given, for `--choice`): the argument, `--file path`, or `-` (or `--file -`) for
     stdin; UTF-8 (or UTF-16 with its BOM, as PowerShell 5.1 writes it). Empty is an error, before anything changes."""
     if a["file"] is not None and a.get("text") is not None:
         fail("give the text or --file, not both", f"usage: {COMMANDS[name][3]}", 2)
     src = a["file"] if a["file"] is not None else a.get("text")
+    if src is None and optional:
+        return ""
     if src is None:
         fail("the comment text is missing", f"usage: {COMMANDS[name][3]}", 2)
     if src == "-":
@@ -8470,8 +8858,23 @@ def cmd_comment(a):
 def cmd_send_back(a):
     """The comment, then the card runs again with it on the same branch and PR: from In review, wait for merge, or
     Blocked. A PR in the merge queue leaves it first."""
-    text = comment_text(a, "send-back")
+    choice = a.get("choice")
+    if choice is not None and not re.fullmatch(r"[1-9]\d{0,2}", choice):
+        fail(f"--choice needs the number of an option, got {choice!r}", f"usage: {COMMANDS['send-back'][3]}", 2)
+    text = comment_text(a, "send-back", optional=choice is not None)
     t = get(a["id"])
+    if choice is not None:  # before anything is written: only the latest question of a Blocked card is answered
+        if t["status"] != BLOCKED:
+            fail(f"task {t['id']} is {t['status']}, not Blocked: --choice answers a Blocked task's question",
+                 "send it back with a text instead, or `task show` it")
+        question = asked(t["id"])
+        if not question:
+            fail(f"task {t['id']} has no question with choices to answer",
+                 "answer in words: task send-back <id> \"text\"")
+        if int(choice) > len(question["choices"]):
+            fail(f"--choice {choice}: the question has {len(question['choices'])} options",
+                 "\n".join(question["choices"]))
+        text = answer_text(question, int(choice), text)
     if t["status"] not in StatusLifecycle.sendable_back:
         why = {BACKLOG: "it has not run yet: `task start` it", READY: "it is about to start already",
                IN_PROGRESS: "its run is still going: comment with `task comment`, then send it back once it ends",
@@ -8490,6 +8893,7 @@ def cmd_send_back(a):
     lines, board_ = sync(started_here=True)
     t = next((card for card in board_ if card["id"] == t["id"]), t)
     out("send-back:", f"  id: {t['id']}", f"  title: {q(t['title'])}", f"  from: {before}", f"  status: {t['status']}",
+        *([f"  answer: {choice}"] if choice is not None else []),
         *([f"  url: {url}"] if url else []), f"  left_queue: {'yes' if queued else 'no'}",
         *([f"  pr: {t['pr']}"] if t.get("pr") else []),
         *([f"  waits_for: {t['waits_for']} (it starts by itself once they are done)"] if t["waits_for"] else []), *lines)
@@ -8654,8 +9058,9 @@ COMMANDS = {
     "comment": (cmd_comment, ["id", "text?"], {"file": True},
                 'task comment <id> ("text" | --file path | -)  # a comment on the task\'s Issue, as you: the next run '
                 "reads it; nothing else changes"),
-    "send-back": (cmd_send_back, ["id", "text?"], {"file": True},
-                  'task send-back <id> ("text" | --file path | -)  # the same comment, then the card runs again with it '
+    "send-back": (cmd_send_back, ["id", "text?"], {"file": True, "choice": True},
+                  'task send-back <id> ("text" | --file path | - | --choice <number> ["note"])  # the same comment, '
+                  "then the card runs again with it "
                   f"(from In review, {WAIT_FOR_MERGE} or Blocked): same branch, same PR; a queued PR leaves the merge "
                   "queue first"),
     "done": (cmd_done, ["id"], {}, "task done <id>  # close or cancel by hand (a merged PR closes it automatically)"),
@@ -8712,9 +9117,11 @@ COMMANDS = {
                    "task _kiro-copy kiro-hook|kiro-workflow [--to FILE]  # internal, for windows/install.ps1 and "
                    "doctor.ps1: writes Kiro's hook or workflow as Kiro on this OS runs it, or without --to prints the "
                    "SHA-256 of that"),
-    "_kiro-extension": (cmd_kiro_extension, [], {},
-                        "task _kiro-extension  # internal, for kiro/install.sh and windows/install.ps1: installs this "
-                        "release's board extension in the IDEs that have an older one"),
+    "_kiro-extension": (cmd_kiro_extension, [], {"install-missing": False},
+                        "task _kiro-extension [--install-missing]  # internal, for kiro/install.sh and "
+                        "windows/install.ps1: installs this release's board extension in the IDEs that have an older "
+                        "one (with --install-missing, in Kiro without it too, unless the installer's record says the "
+                        "person removed it)"),
     "_home": (cmd_home, [], {}, "task  # sync with the board, start Ready tasks, show what needs you"),
 }
 

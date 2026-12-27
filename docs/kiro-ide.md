@@ -13,10 +13,10 @@ GitHub 側の準備(タスク用リポジトリ、Project の Status と欄)と�
 
 | 部品 | 役割 |
 |---|---|
-| `kiro/steering/task-hub.md` | `/task` と `/chief` を頼まれたときだけ使う、という約束(steering) |
+| `kiro/steering/task-hub.md` | `/task` と `/chief` を頼まれたときだけ使う、という約束(steering)。あわせて、普通の話し言葉(「〜をタスクにして」「#12 を始めて」「今どうなってる?」)で頼む、始める、様子を聞く決まりと、承認などはボタンか `/chief` へ案内する決まり |
 | `kiro/hooks/task-hub-events.json` と `kiro/task-events-since` | 話しかけたときに、前回からの出来事をチャットの文脈に足すフック |
 | `kiro/workflows/task-hub-events.workflow.json` と `kiro/task-events-watch` | 話しかけていないときに出来事を待ち、`/chief` のチャットに届けるワークフロー |
-| `kiro/board-extension/` | ボードをサイドバーとステータスバーに出し、カードの Goal、変更、ログを読み取り専用のタブで開く拡張。要対応のカードは判断の画面で承認、差し戻し、メモができる(VSIX。VS Code でも動く。インストーラは入れません。[10 章](#10-ボードをサイドバーとステータスバーに出す拡張)) |
+| `kiro/board-extension/` | ボードをサイドバーとステータスバーに出し、カードの Goal、変更、ログを読み取り専用のタブで開く拡張。要対応のカードは判断の画面で承認、差し戻し、メモ、もう一度、完了にするができ、ボードの行から始める、取り消すができる(VSIX。VS Code でも動く。かんたんセットアップ(Mac、Windows)が拡張のない Kiro に入れます。[10 章](#10-ボードをサイドバーとステータスバーに出す拡張)) |
 
 ### インストーラが行うこと
 
@@ -28,7 +28,7 @@ GitHub 側の準備(タスク用リポジトリ、Project の Status と欄)と�
 | 1. 前提の確認 | macOS、CPU、git(無ければ情シスへの依頼文で止まる)、GitHub に届くか、システム設定のプロキシ | 1 章 |
 | 2. Python | 3.10 以上が無ければ uv を入れ、uv で Python 3.12 を取る | 1 章 |
 | 3. gh | 無ければ GitHub Releases の zip をチェックサムで確かめて `~/.local/bin` に置く | 1 章 |
-| 4. kiro-cli | あるものを `~/.local/bin/kiro-cli` にリンク。無ければ公式の DMG を `~/Applications` に展開する(**公式の手順ではありません**。公式のスクリプトは管理者権限の要る `/Applications` に入れます) | 1 章 |
+| 4. kiro-cli | あるものを `~/.local/bin/kiro-cli` にリンク(同じ場所の `kiro-cli-chat` と `kiro-cli-term` も。kiro-cli はこれらをリンクの置き場所で探します)。無ければ公式の DMG を `~/Applications` に展開する(**公式の手順ではありません**。公式のスクリプトは管理者権限の要る `/Applications` に入れます) | 1 章 |
 | 5. ログイン | gh と kiro-cli(開いたターミナルの案内に沿ってブラウザで承認。git にも gh のログインを使わせる)。ここで止まり、本人がログインしてからもう一度実行する。task-hub は private なので、clone より前に行う | 1 章 |
 | 6. task-hub 本体 | `~/.local/lib/task-hub` に clone し(配布する版、つまり v0.12.0 以上で一番新しいリリースのタグ。2 回目からは新しいタグがあれば切り替える)、`~/.local/bin/task`(その Python で動かす wrapper)と `~/.zprofile` の PATH | 1 章、9 章 |
 | 7. ボード | `<you>/tasks`(private)と Project「task-hub」を作り、Status と欄をそろえる | [setup.md](setup.md#github-側の準備1-回だけ) |
@@ -54,8 +54,8 @@ GitHub 側の準備(タスク用リポジトリ、Project の Status と欄)と�
   コピーの内容は SHA-256 で記録し、再インストールによる更新にも同じ確認を使います。手動で作ったスキルのリンクは
   新たな削除対象にしません。旧版の記録に SHA-256 がないコピーは、更新前の配布ファイルと完全に同じときに
   識別情報を補ってから更新します。異なるコピーは自動で更新・削除できないため、内容を確認して別の場所に移してから
-  再実行してください。kiro-cli のリンクも作成時のリンク先を記録し、付け替えられたものは残します。旧版の記録に
-  リンク先がない kiro-cli のリンクは、自動削除せず残します。
+  再実行してください。kiro-cli のリンク(`kiro-cli-chat`、`kiro-cli-term` も)も作成時のリンク先を記録し、
+  付け替えられたものは残します。旧版の記録にリンク先がない kiro-cli のリンクは、自動削除せず残します。
 - Kiro のチャットで「セットアップして」と言ったときにこれらを実行させる約束は、リポジトリの
   `.kiro/steering/setup.md` にあります(`inclusion: auto`。セットアップの話のときだけ読み込まれます)。
 
@@ -340,7 +340,8 @@ plist の `EnvironmentVariables` にキーを書くと、ファイルにキー�
 1. **登録**: Kiro IDE のチャットで作業の話をし、タスクにしたくなったら `/task` と打ちます。Backlog にカードが
    でき、Issue の URL が返ります。いくつかまとめて頼みたいときは、`/chief` 専用のチャットで話し、提案に
    「うん」と答えます。
-2. **Ready**: GitHub の Project の画面(ブラウザ、スマホでも可)で、カードを Ready に移します。常駐している
+2. **始める**: Kiro のボードで Backlog のカードの「始める」を押します(GitHub の Project の画面で Ready に移しても同じ。
+   ブラウザ、スマホでも可)。常駐している
    `task watch` が 1 分以内に拾い、kiro-cli で実行を始めます。ログインかキーがなければ、クレジットを使う前に
    理由つきで Blocked になります。
 3. **知る**: In review や Blocked になると、macOS の通知が届きます。Kiro のチャットに話しかけたときはフックが、
@@ -455,8 +456,8 @@ plist の `EnvironmentVariables` にキーを書くと、ファイルにキー�
 
 `kiro/board-extension/` は、task-hub のボードを Kiro IDE のサイドバーとステータスバーに出す拡張です。
 Claude Code の mod(`claude/task-board/`)と同じ役割で、`task list` と `events.jsonl`・`metrics.jsonl` の読み方
-(`claude/task-board/hooks/parse.ts`、`panel.ts`)と、船の場面と実績の判定(`ship.ts`、`badges.ts`)も共有しています。インストーラ(`sh kiro/install.sh`)は入れないので、
-初めの 1 回はリリースの `.vsix` を手で入れます。そのあとは `task update` が新しい版を入れ直します(下の「入れる」「更新」)。
+(`claude/task-board/hooks/parse.ts`、`panel.ts`)と、船の場面と実績の判定(`ship.ts`、`badges.ts`)も共有しています。かんたんセットアップ(`kiro/install.sh`、
+`windows\install.ps1`)が、拡張のない Kiro に入れます。そのあとは `task update` が新しい版を入れ直します(下の「入れる」「更新」)。
 
 - アクティビティバーの「task-hub」に、カードを「要対応 N」(Blocked、In review、wait for merge)、「実行中 N」、
   「待ち N」(Ready)、「Backlog N」の折りたためるグループに分けて出します。Backlog と知らない status の「その他」は
@@ -538,7 +539,7 @@ Claude Code の mod(`claude/task-board/`)と同じ役割で、`task list` と `e
 - ウィンドウを開き直してログのタブが戻ってきたときは、ログのコマンドで開いたときと同じく、また追いかけます。
   VS Code 1.141.0 の「閉じたエディターを開き直す」は、このタブを開き直しません(確かめた範囲)。ログのコマンドで開いてください。
 
-### 要対応のカードを判断する(承認、差し戻し、メモ)
+### 要対応のカードを判断する(承認、差し戻し、メモ、もう一度、完了にする)
 
 要対応のカード(In review、wait for merge、Blocked)の行には、Goal、変更、ログの前に「判断する」ボタンが出ます。
 右クリックのメニューと、コマンドパレットの「task-hub: 判断する」(要対応のカードから選ぶ)からも開けます。
@@ -549,23 +550,36 @@ Claude Code の mod(`claude/task-board/`)と同じ役割で、`task list` と `e
 2. 自動レビューの判定(`pass` / `needs changes` と、blocking と minor の数、どのレビューの何回目か)
 3. Blocked の理由(Blocked のとき)、Summary、How to check it yourself、Please review(項目ごとにチェックを付けられる)
 4. 畳んだもの: Details、Learning route、Automated review、ほかのコメント(人のコメント、replanner、前のレポート)
-5. 下に固定: コメント欄と、承認・差し戻し・メモのボタン、結果の行
+5. 下に固定: コメント欄と、承認・差し戻し・メモのボタン(Blocked には「もう一度」、PR のない In review には「完了にする」も)、結果の行
 
 | ボタン | 動かすもの | 使える列 | 確かめ |
 |---|---|---|---|
 | 承認 | `task merge <番号>`(PR をマージキューに入れる。`[merge] queue = on` のときだけ) | PR のある In review、Blocked | あり |
 | 差し戻し | `task send-back <番号> -`(コメントしてから、同じブランチと PR でもう一度走らせる) | In review、wait for merge、Blocked | あり |
 | メモ | `task comment <番号> -`(Issue にあなたのコメントを残すだけ。次の実行が読む) | どれでも | なし |
+| もう一度 | `task start <番号>`(Blocked のカードを Ready に戻して動かす) | Blocked(ほかの列には出ない) | あり |
+| 完了にする | `task done <番号>`(調べもののように PR がないカードを Done にして後片付けする) | PR のない In review(ほかの列には出ない) | あり |
+
+ボードの行にも、同じ作りのボタンが出ます(確かめて、動かして、結果を出し、ボードを読み直す。In progress と Ready には出ません)。
+
+| ボタン | 動かすもの | 出るカード | 確かめ |
+|---|---|---|---|
+| 始める | `task start <番号>` | Backlog | あり |
+| 取り消す | `task done <番号>` | Backlog、Blocked | あり |
+
+- `task start` は、待っている前のカードがあるなどで始められないときも、Ready にして成功で終わります。拡張は出力を読み、
+  始まったときだけ「始まりました」と出します。始まっていなければ「Ready にしました。まだ始まっていません」と出します
+- 確かめで「やめる」を選ぶと、`task` は動きません。同じカードのボタンを続けて押しても、動いている間は 2 回目は動きません
 
 - 中身は開いたときと「読み直す」のときに、`task show <番号> --json` で読みます(Issue を 1 回読む。1 分ごとには読みません)。
   拡張は GitHub を直接読み書きせず、`gh` も呼びません。書くのはいつも `task` です
 - コメント欄の文は標準入力で `task` に渡します(引数にもシェルにも入れない)。何行でも、日本語でも、引用符でもそのまま
   届きます。差し戻しとメモは、文が空なら動かしません
-- 承認と差し戻しは、動かすコマンドと文を見せて確かめてから動かします。動いている間はほかのボタンを押せません。
+- 承認、差し戻し、もう一度、完了にするは、動かすコマンドと文を見せて確かめてから動かします。動いている間はほかのボタンを押せません。
   済んだら `task` が出したものを「済み」で出し、ボードを GitHub から読み直してから、画面も読み直します。差し戻しと
   メモが済むとコメント欄は空になります。失敗したら「失敗」と `task` の出力(`error:` と `help:`)を出し、文は残します。
   5 分で終わらなければ止めてそう出します。動いている間に画面を閉じても最後まで動かし、結果を通知で出します
-- 使えない列のボタンは押せません(マウスを乗せると理由が出ます)。承認は wait for merge では押せません(もう承認済み)。
+- 承認と差し戻しは、使えない列では押せません(マウスを乗せると理由が出ます)。もう一度と完了にするは、使える列にだけ出ます。承認は wait for merge では押せません(もう承認済み)。
   研究のカードのように PR がなければ、承認は押せません
 - Please review のチェックは、このマシンの Kiro だけに残ります(拡張の globalState。GitHub には送りません)。
   カードごとに最新のレポートの分だけで、項目の文で覚えます。カードがもう一度走って新しいレポートが来たら、
@@ -602,7 +616,21 @@ Kiro でタブを開く動きは、ログインした Kiro で人が確かめて
 会社の Mac では、入れる前に、本人が確かめること(Kiro の版、構成プロファイルの `AllowedExtensions` /
 `ExtensionGalleryServiceUrl`、社内規程)を済ませてください。
 
-初めの 1 回だけ、手で入れます。Node も作り直しも要りません。
+Mac のかんたんセットアップ(`kiro/install.sh`。チャットで「セットアップして」)は、拡張のない Kiro にも、そのリリースの
+`.vsix` を入れます(VS Code には入れません)。入れたことは `~/.local/state/task-hub/install-manifest.json` の
+`installed.kiro-extension` に残り、アンインストール(`kiro/uninstall.sh`)は記録のあるときだけ外します。自分で外した拡張は、
+次のセットアップや更新で入れ直しません(記録があるのに拡張がないとき、また手で入れた拡張を一度でも見たことがある
+(`~/.local/state/task-hub/kiro-extension-seen`)のに拡張がないときは、外したと見なします)。入らなくてもセットアップは
+止まらず、理由と手で入れる方法が 1 行出ます。診断(`kiro/doctor.sh`)は、拡張の有無と版を出します。
+また、新しく作る `config.ini` には `[merge] queue = on` が入ります(承認ボタンは `task merge` を動かすので、要ります)。
+今ある `config.ini` は変えません。
+
+Windows のかんたんセットアップ(`windows\install.ps1`)も、同じ `task _kiro-extension --install-missing` を呼び、
+同じ記録(`installed.kiro-extension`)を残します。アンインストール(`windows\uninstall.ps1`)と診断(`windows\doctor.ps1`)も
+Mac と同じ動きです。Windows の Kiro の CLI は `PATH` の `kiro`、なければ `%LOCALAPPDATA%\Programs\Kiro\bin\kiro.cmd`
+を探します(後者は実機では未確認です。[windows.md の手順 10 の 15](windows.md#10-実機で確かめること要確認事項))。
+
+それ以外(`task update` を直接使う clone)は、初めの 1 回だけ手で入れます。Node も作り直しも要りません。
 
 1. [リリースの一覧](https://github.com/jyoka/task-hub/releases)で、いま使っている版(`task --version`)のリリースを開き、
    下の Assets から `task-hub-board-<版>.vsix` をダウンロードします。ターミナルなら
@@ -628,7 +656,7 @@ kiro_extension: 0.16.0 -> 0.17.0 in /Applications/Kiro.app/Contents/Resources/ap
 ```
 
 - IDE の CLI は、PATH の `kiro` と `code`、Mac のアプリの中(`/Applications/Kiro.app` など)、Windows の
-  `%LOCALAPPDATA%\Programs` から探します。見つからない IDE と、拡張を入れていない IDE には何もしません
+  `%LOCALAPPDATA%\Programs` から探します。見つからない IDE と、拡張を入れていない IDE には何もしません(かんたんセットアップが拡張のない Kiro に入れるのは、上の「入れる」のとおりです)
 - `.vsix` が取れない(リリースに付く前、ネットワーク)か、入れられない(会社の方針で拡張が止められているなど)ときも、
   `task update` は成功します。`kiro_extension: could not ...; install ... by hand` の行が出るので、上の「入れる」の手順で
   入れます

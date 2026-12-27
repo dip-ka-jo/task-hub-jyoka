@@ -68,10 +68,10 @@ replanner = agent       ; worker 自身の Blocked を仕分けて Issue にコ�
 parallel = 5            ; 同時に動かすタスクの数(既定 5)。性能の低い PC では 1 か 2 にする
 review_retries = 2      ; needs changes で worker に差し戻す回数(既定 2。レビューは最大 3 回。0 で差し戻さない)
 review_stop_blocking = 3 ; 差し戻しのあとの blocking がこの件数以下なら、差し戻さず人に回す(既定 3。0 で使わない)
-review_mode = agent     ; reviewer に渡すもの。agent(既定。レポートも)/ goldfish(Goal とコードだけ。2 つの視点)
+review_mode = agent     ; reviewer に渡すもの。agent(既定。レポートも)/ goldfish(Goal とコードだけ。2 つの視点)。カードの Goal の `Review:` の行が優先
 re_review = delta       ; 差し戻しの後のレビュー。delta(既定。前の指摘とその後の変更だけを 1 体で)/ full(PR の全部を読み直す)
 light_review = docs     ; 文書だけの PR のレビュー。docs(既定。Goal と差分だけを 1 体で)/ off(ほかの PR と同じく全部を読む)
-readiness = warn        ; Ready のカードを始める前に task check の GO を求めるか。off / warn(既定)/ require
+readiness = warn        ; Ready のカードを始める前に task check の GO を求めるか。off / warn(既定)/ require。カードの Goal の `Readiness:` の行は、これより厳しくするときだけ効く
 checker =               ; task check の Goldfish のエージェント。空か agent = カードの Agent 欄
 limit_resume = on       ; エージェントが利用の上限で止まったら、戻る時刻に再開する(既定 on。off で今までどおりの Blocked)
 
@@ -84,7 +84,7 @@ you/app = ~/code/app/.env, ~/code/app/voice/.env -> voice/.env
 you/app = uv venv -q .venv && uv pip install -q -r requirements.txt --python .venv/bin/python
 
 [notify]
-events = In review, Blocked, replan, Done, slow, update, conflict, autopilot, over budget   ; 通知を出す出来事(これが既定)。空にすると出さない
+events = In review, Blocked, replan, Done, slow, update, conflict, autopilot, over budget, agent fallback   ; 通知を出す出来事(これが既定)。空にすると出さない
 ntfy =                    ; https://ntfy.sh/<トピック> を書くと、スマートフォンにも送る(既定は空)
 
 [digest]
@@ -248,10 +248,10 @@ In review で終わったタブは自動で閉じ、Blocked のタブは中身�
 ### 止まったとき
 
 ```
-worker      「Stripe のテスト用キーが要る」と書いて止まる                          Blocked
+worker      「Stripe のテスト用キーが要る」と書いて止まる(選べる問いなら、選択肢とおすすめも書く)  Blocked
 replanner   answered(リポジトリにある答えを根拠付きで)/ human(あなたへの質問を 1 行に)/ goal-conflict
 あなた      Goal に答えを書き足すか Issue や PR にコメントして Ready に戻す → 同じブランチと PR で続きから(コメントも渡る)
-            (コメントと Ready に戻すのは `task send-back <番号> "答え"` の 1 回でもできる)
+            (コメントと Ready に戻すのは `task send-back <番号> "答え"` の 1 回でもできる。選択肢があれば `--choice <番号>`)
 ```
 
 ### スキルの呼び方、自動で始める、通知
@@ -293,6 +293,8 @@ task comment 7 "メモ: 文言はあとで決める"      # Issue にコメン�
 task send-back 7 "見出しを大文字にしてください"  # コメントしてから、カードをもう一度動かす
 task send-back 7 --file review.md              # 何行もある文はファイルから
 pbpaste | task send-back 7 -                   # 標準入力から(- のとき)
+task send-back 7 --choice 2                    # Blocked の質問の選択肢 2 で答える
+task send-back 7 --choice 2 "ただし新規だけ"     # 補足の文を足す
 ```
 
 - どちらも、あなたの `gh` のアカウントで Issue にコメントします。task-hub の印(`<!-- task-hub`)は付けないので、
@@ -306,6 +308,12 @@ pbpaste | task send-back 7 -                   # 標準入力から(- のとき)
 - 文が空のとき、文と `--file` を両方渡したときはエラーで、何も書きません。`--` で始まる文は引数では渡せないので、
   `--file` か `-` を使います
 - 出力はほかのコマンドと同じ `名前: 値` の形です(`send-back:` の下に `id`、`from`、`status`、`left_queue` など)
+- `--choice <番号>` は、エージェントが `## Blocked` に番号付きの選択肢(2 つか 3 つ。おすすめは `Recommended: <番号>`)を
+  書いたときの答え方です。選択肢は Issue と PR のレポート、通知の本文、`task events --digest`(`choices:`)に出ます。
+  `Answer: 2. <選択肢の文>` と `Question: <質問>`(と補足)が、印のないあなたのコメントとして 1 つ残り、次の実行に渡って、
+  同じブランチと PR で続きます。Goal は書き換えません。選択肢がない、番号が範囲の外、いちばん新しい質問でない(そのあと別の
+  列に動いた、別の理由で Blocked になった)、カードが Blocked でないときは、何も書かずに断ります。そのときは、今までどおり
+  文で答えます。選択肢の形が崩れていたら、選択肢なしの Blocked として文が Issue に残ります
 
 GitHub に書いたコメントだけでは、カードは動きません(メモと指示を区別できないため)。動かしたいときは
 `task send-back` か、カードを Ready に戻します。

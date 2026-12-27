@@ -4,9 +4,10 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import {
-  ACTIONS, applies, argsOf, asTicks, commandLine, confirms, decidable, parseReport, parseShow, takesText, tickedOf,
+  ACTIONS, ROW_ACTIONS, applies, shows, startNote, argsOf, asTicks, commandLine, confirms, decidable, parseReport, parseShow, takesText, tickedOf,
   withTick,
 } from '../src/report.ts'
+import type { Action } from '../src/report.ts'
 import { clean, markdownOf, page } from '../src/page.ts'
 
 const NEW = `<!-- task-hub report -->
@@ -128,20 +129,38 @@ test('task show --json を読む: カード、レポート、コメントの種�
 })
 
 test('操作: 引数、確かめ、文、どの列で使えるか(task send-back と同じ列)', () => {
-  assert.deepEqual(ACTIONS.map(a => argsOf(a, '12')), [['merge', '12'], ['send-back', '12', '-'], ['comment', '12', '-']])
-  assert.deepEqual(ACTIONS.map(confirms), [true, true, false])
-  assert.deepEqual(ACTIONS.map(takesText), [false, true, true])
+  const all = [...ACTIONS, ...ROW_ACTIONS]
+  assert.deepEqual(all.map(a => argsOf(a, '12')), [['merge', '12'], ['send-back', '12', '-'], ['comment', '12', '-'],
+    ['start', '12'], ['done', '12'], ['start', '12'], ['done', '12']])
+  assert.deepEqual(all.map(confirms), [true, true, false, true, true, true, true])
+  assert.deepEqual(all.map(takesText), [false, true, true, false, false, false, false])
   assert.equal(commandLine('sendBack', '12'), 'task send-back 12 - < コメント欄')
+  assert.equal(commandLine('retry', '12'), 'task start 12')
   const pr = 'https://github.com/you/app/pull/41'
+  // approve, sendBack, note, retry, finish, start, cancel
   const table = ['In review', 'wait for merge', 'Blocked', 'Blocked', 'In review', 'In progress › agent', 'Ready', 'Backlog']
-    .map((status, i) => [status, ...ACTIONS.map(a => applies(a, status, i === 3 ? '' : pr))])
+    .map((status, i) => [status, ...all.map(a => applies(a, status, i === 3 || i === 4 ? '' : pr))])
   assert.deepEqual(table, [
-    ['In review', true, true, true], ['wait for merge', false, true, true], ['Blocked', true, true, true],
-    ['Blocked', false, true, true], // a research card: no PR to merge
-    ['In review', true, true, true], ['In progress › agent', false, false, true], ['Ready', false, false, true],
-    ['Backlog', false, false, true]])
+    ['In review', true, true, true, false, false, false, false],
+    ['wait for merge', false, true, true, false, false, false, false],
+    ['Blocked', true, true, true, true, false, false, true],
+    ['Blocked', false, true, true, true, false, false, true], // a research card: no PR to merge
+    ['In review', false, true, true, false, true, false, false], // no PR: Finish
+    ['In progress › agent', false, false, true, false, false, false, false],
+    ['Ready', false, false, true, false, false, false, false],
+    ['Backlog', false, false, true, false, false, true, true]])
   assert.deepEqual(['In review', 'wait for merge', 'Blocked', 'In review › merging', 'In progress', 'Ready'].map(decidable),
     [true, true, true, true, false, false])
+  assert.deepEqual(['retry', 'finish', 'approve'].map(a => shows(a as Action, 'In review', pr)), [false, false, true])
+})
+
+test('始める: task start の出力から、始まったかどうかを 1 行で言う', () => {
+  assert.equal(startNote('task:\n  id: 5\n  status: In progress\n'), '始まりました')
+  assert.equal(startNote('task:\n  status: Ready\n  waits_for: #3, #4 (it starts by itself once they are done)\n'),
+    'Ready にしました。まだ始まっていません(待ち: #3, #4)')
+  assert.match(startNote('task:\n  status: Ready\n'), /まだ始まっていません/)
+  assert.match(startNote('task: #5 already Ready (no-op)\n'), /何も変えていません/)
+  assert.equal(startNote(''), '')
 })
 
 test('チェック: カードごとに最新のレポートの分だけ、文で覚える。新しいレポートは何もない状態から', () => {

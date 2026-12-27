@@ -81,7 +81,11 @@ class BoardView implements vscode.TreeDataProvider<Node> {
     }
     if (node.link) item.command = { command: OPEN, title: 'PR を開く', arguments: [node.link] }
     // the Goal, Changes and Log actions (package.json menus), and Decide on a card waiting on you
-    if (node.task) item.contextValue = node.decide ? 'taskHub.card.decide' : 'taskHub.card'
+    // Backlog also has Start and Cancel, Blocked Cancel (package.json menus)
+    if (node.task) {
+      item.contextValue = node.col === 'Backlog' ? 'taskHub.card.backlog' : node.col === 'Blocked' ? 'taskHub.card.decide.blocked'
+        : node.decide ? 'taskHub.card.decide' : 'taskHub.card'
+    }
     return item
   }
 

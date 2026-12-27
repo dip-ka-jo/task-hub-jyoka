@@ -1,6 +1,6 @@
 //! task-rs: a local-first Rust copy of `task list`, `task list --watch` and `task events`, for comparing speed and
-//! memory with bin/task. It reads the same local files (config.ini, board-cache.json, runs/, events.jsonl) and
-//! prints the same lines. It calls GitHub only when the user asks (`task-rs fetch`, `list --fetch`, an Issue opened
+//! memory with bin/task. It reads the same local files (config.ini, board-cache.json, runs/, events.jsonl, and for the
+//! TUI's details readiness.json) and prints the same lines. It calls GitHub only when the user asks (`task-rs fetch`, `list --fetch`, an Issue opened
 //! in the TUI for its comments), and then only reads. Experimental: not part of task-hub, see rust/README.md.
 
 use serde_json::Value;
@@ -12,6 +12,7 @@ use std::io::{self, Write};
 use std::{env, fs, thread};
 
 mod art;
+mod gate;
 mod tui;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION"); // task-rs's own version, not task-hub's
@@ -111,40 +112,54 @@ fn board_config() -> (String, String, String) {
     try_board_config().unwrap_or_else(|e| fail(&e, BOARD_HELP, 1))
 }
 
-/// The [board] project and issues of config.ini: just enough of configparser for that section. An Err, not an end:
-/// the TUI reads it again on every reload, and an exit there would leave the terminal in raw mode.
-fn try_board_config() -> Result<(String, String, String), String> {
-    let path = PathBuf::from(home_dir()).join(".config/task-hub/config.ini");
-    let text = fs::read_to_string(&path).unwrap_or_default();
-    let (mut section, mut project, mut issues) = (String::new(), String::new(), String::new());
-    for line in text.trim_start_matches('\u{feff}').lines() {
-        if line.starts_with(|c: char| c.is_whitespace()) {
-            continue; // a continuation line of a multi-line value
+/// Just enough of configparser, as bin/task's config() sets it up, for what task-rs reads: (section, name) to value.
+/// A comment starts a line or has a space before it. A line indented more than its name goes on that name's value.
+fn ini_values(text: &str) -> HashMap<(String, String), String> {
+    let (mut values, mut section, mut last) = (HashMap::new(), String::new(), None::<(String, usize)>);
+    for raw in text.trim_start_matches('\u{feff}').lines() {
+        let comment = raw.char_indices().find(|(i, c)| (*c == ';' || *c == '#')
+            && (*i == 0 || raw[..*i].ends_with(char::is_whitespace))).map_or(raw.len(), |(i, _)| i);
+        let line = raw[..comment].trim();
+        if line.is_empty() {
+            continue;
         }
-        let line = line.trim();
+        let indent = raw.len() - raw.trim_start().len();
+        match &last {
+            Some((name, at)) if indent > *at => {
+                let value: &mut String = values.entry((section.clone(), name.clone())).or_default();
+                value.push('\n');
+                value.push_str(line);
+                continue;
+            }
+            _ => {}
+        }
         if line.starts_with('[') && line.ends_with(']') {
             section = line[1..line.len() - 1].trim().to_string();
-            continue;
-        }
-        if section != "board" || line.starts_with(';') || line.starts_with('#') {
-            continue;
-        }
-        if let Some(at) = line.find(|c| c == '=' || c == ':') {
-            let key = line[..at].trim().to_lowercase();
-            let mut value = &line[at + 1..];
-            for (i, c) in value.char_indices() { // inline comments need a space before them
-                if (c == ';' || c == '#') && value[..i].ends_with(char::is_whitespace) {
-                    value = &value[..i];
-                    break;
-                }
-            }
-            match key.as_str() {
-                "project" => project = value.trim().to_string(),
-                "issues" => issues = value.trim().to_string(),
-                _ => {}
-            }
+            last = None;
+        } else if let Some(at) = line.find(|c| c == '=' || c == ':') {
+            let name = line[..at].trim().to_lowercase();
+            values.insert((section.clone(), name.clone()), line[at + 1..].trim().to_string());
+            last = Some((name, indent));
         }
     }
+    values
+}
+
+fn config_path() -> PathBuf {
+    PathBuf::from(home_dir()).join(".config/task-hub/config.ini")
+}
+
+fn config_values() -> HashMap<(String, String), String> {
+    ini_values(&fs::read_to_string(config_path()).unwrap_or_default())
+}
+
+/// The [board] project and issues of config.ini. An Err, not an end: the TUI reads it again on every reload, and an
+/// exit there would leave the terminal in raw mode.
+fn try_board_config() -> Result<(String, String, String), String> {
+    let path = config_path();
+    let values = config_values();
+    let board = |name: &str| values.get(&("board".to_string(), name.to_string())).and_then(|v| v.lines().next()).unwrap_or("").to_string();
+    let (project, issues) = (board("project"), board("issues"));
     let name = |s: &str| !s.is_empty() && s.chars().all(|c| is_word(c) || c == '.' || c == '-');
     let ok_project = project.split_once('/').map_or(false, |(o, n)| name(o) && !n.is_empty()
         && n.chars().all(|c| c.is_ascii_digit()));
@@ -361,6 +376,7 @@ struct Task {
     agent: String,
     stage: String,
     running: bool,
+    research: bool, // what its run on this machine recorded: the Issue's labels are not on the local board
     waits_for: String,
 }
 
@@ -477,6 +493,7 @@ fn tasks(items: &[Value], issues: &str) -> Vec<Task> {
             started: text(&run, "started"),
             running: alive(&id, &run),
             stage: text(&run, "stage"),
+            research: text(&run, "research") == "yes",
             title: text(content, "title"),
             updated: text(item, "updatedAt"),
             status: canonical(&value("status")),

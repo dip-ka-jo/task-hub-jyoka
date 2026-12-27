@@ -53,6 +53,21 @@ resolve() {  # $1: a path, with its links followed (the folders above as they ar
   done
   d=$(cd "$(dirname "$f")" 2>/dev/null && pwd) && printf '%s/%s' "$d" "$(basename "$f")"
 }
+kiro_ide_cli() {  # Kiro's own CLI (the IDE's, not kiro-cli), as bin/task_hub.py ide_clis finds it. TASK_TEST_IDE_CLIS is for tests
+  if [ -n "${TASK_TEST_IDE_CLIS+x}" ]; then
+    printf '%s\n' "$TASK_TEST_IDE_CLIS" | tr ':' '\n' | while IFS= read -r c; do
+      [ "$(basename "$c")" = kiro ] && [ -f "$c" ] && { printf '%s' "$c"; break; }
+    done
+    return 0
+  fi
+  c=$(command -v kiro 2>/dev/null)
+  for c in "$c" /Applications/Kiro.app/Contents/Resources/app/bin/kiro "$HOME/Applications/Kiro.app/Contents/Resources/app/bin/kiro"; do
+    [ -n "$c" ] && [ -f "$c" ] && { printf '%s' "$c"; break; }
+  done
+}
+board_extension_version() {  # $1: that CLI. The board extension's version, or nothing
+  "$1" --list-extensions --show-versions 2>/dev/null </dev/null | sed -n 's/^jyoka\.task-hub-board@//Ip' | head -n 1
+}
 helper() {  # $1: board | config | kiro-settings, $2: before the detail when it is ok
   # kiro/install-board check prints "ok<TAB>detail" or "ng<TAB>detail<TAB>next"
   tab=$(printf '\t')
@@ -113,9 +128,12 @@ if [ -L "$BIN_DIR/task" ] && t=$(resolve "$BIN_DIR/task"); then
   case $t in */bin/task) [ -d "${t%/bin/task}/.git" ] && clone=${t%/bin/task} by_hand=1 ;; esac
 fi
 
-# 4. kiro-cli: the installer's link, else one on PATH that runs
+# 4. kiro-cli: the installer's link (with kiro-cli-chat next to it, which kiro-cli runs from there), else one on PATH
+# that runs
 label="4. kiro-cli"
-if runs "$BIN_DIR/kiro-cli"; then
+if runs "$BIN_DIR/kiro-cli" && [ -L "$BIN_DIR/kiro-cli" ] && ! runs "$BIN_DIR/kiro-cli-chat"; then
+  ng "$(tilde "$BIN_DIR/kiro-cli-chat") がないか、動きません(kiro-cli のチャットに要ります)" "$INSTALL"
+elif runs "$BIN_DIR/kiro-cli"; then
   ok "$(tilde "$BIN_DIR/kiro-cli")"
 elif k=$(PATH=$orig_path; command -v kiro-cli 2>/dev/null) && runs "$k"; then
   ok "$(tilde "$k")"
@@ -304,6 +322,16 @@ else
   helper kiro-settings "スキル、steering、フック、ワークフロー、"
   [ "$r" = ok ] && [ -n "$other" ] && note "${other%、} は別のものを指しています。インストーラもそのままにします"
   [ "$r" = ok ] && [ -n "$loose" ] && note "${loose%、} は task-hub の今の版と説明(description)か名前だけが違います。動作は同じです"
+fi
+
+# The board extension in Kiro (optional: only said). The installer puts it in Kiro that has none, and a person may take it out.
+cli=$(kiro_ide_cli)
+if [ -z "$cli" ]; then
+  note "ボードの拡張: Kiro の CLI が見つからないので確かめていません"
+elif [ -n "$(board_extension_version "$cli")" ]; then
+  note "ボードの拡張: 入っています($(board_extension_version "$cli"))"
+else
+  note "ボードの拡張: 入っていません。入れるなら sh kiro/install.sh を実行します(自分で外したときは、入れ直しません。docs/kiro-ide.md の 10 章の手順で入れます)"
 fi
 
 # 10. launchd (optional)

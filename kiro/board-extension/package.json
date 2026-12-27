@@ -25,6 +25,8 @@
     "commands": [
       { "command": "taskHub.board.refresh", "title": "更新", "category": "task-hub", "icon": "$(refresh)" },
       { "command": "taskHub.task.decide", "title": "判断する", "category": "task-hub", "icon": "$(comment-discussion)" },
+      { "command": "taskHub.task.start", "title": "始める", "category": "task-hub", "icon": "$(play)" },
+      { "command": "taskHub.task.cancel", "title": "取り消す", "category": "task-hub", "icon": "$(close)" },
       { "command": "taskHub.task.goal", "title": "Goal を開く", "category": "task-hub", "icon": "$(book)" },
       { "command": "taskHub.task.changes", "title": "変更を見る", "category": "task-hub", "icon": "$(diff)" },
       { "command": "taskHub.task.log", "title": "ログを開く", "category": "task-hub", "icon": "$(output)" },
@@ -35,8 +37,12 @@
     "menus": {
       "view/title": [{ "command": "taskHub.board.refresh", "when": "view == taskHub.board", "group": "navigation" }],
       "view/item/context": [
-        { "command": "taskHub.task.decide", "when": "view == taskHub.board && viewItem == taskHub.card.decide", "group": "inline@0" },
-        { "command": "taskHub.task.decide", "when": "view == taskHub.board && viewItem == taskHub.card.decide", "group": "task@0" },
+        { "command": "taskHub.task.decide", "when": "view == taskHub.board && viewItem =~ /^taskHub\\.card\\.decide/", "group": "inline@0" },
+        { "command": "taskHub.task.decide", "when": "view == taskHub.board && viewItem =~ /^taskHub\\.card\\.decide/", "group": "task@0" },
+        { "command": "taskHub.task.start", "when": "view == taskHub.board && viewItem == taskHub.card.backlog", "group": "inline@0" },
+        { "command": "taskHub.task.start", "when": "view == taskHub.board && viewItem == taskHub.card.backlog", "group": "task@0" },
+        { "command": "taskHub.task.cancel", "when": "view == taskHub.board && viewItem =~ /^taskHub\\.card\\.(backlog|decide\\.blocked)$/", "group": "task@4" },
+        { "command": "taskHub.task.cancel", "when": "view == taskHub.board && viewItem =~ /^taskHub\\.card\\.(backlog|decide\\.blocked)$/", "group": "inline@4" },
         { "command": "taskHub.task.goal", "when": "view == taskHub.board && viewItem =~ /^taskHub\\.card/", "group": "inline@1" },
         { "command": "taskHub.task.changes", "when": "view == taskHub.board && viewItem =~ /^taskHub\\.card/", "group": "inline@2" },
         { "command": "taskHub.task.log", "when": "view == taskHub.board && viewItem =~ /^taskHub\\.card/", "group": "inline@3" },
@@ -50,6 +56,8 @@
         { "command": "taskHub.board.show", "when": "resourceScheme =~ /^taskhub-(goal|diff|log)$/", "group": "navigation@2" }
       ],
       "commandPalette": [
+        { "command": "taskHub.task.start", "when": "false" },
+        { "command": "taskHub.task.cancel", "when": "false" },
         { "command": "taskHub.log.follow", "when": "resourceScheme == taskhub-log && !taskHub.logFollowing" },
         { "command": "taskHub.log.pause", "when": "resourceScheme == taskhub-log && taskHub.logFollowing" }
       ]

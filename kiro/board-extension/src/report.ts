@@ -182,28 +182,66 @@ export const parseReport = (comment: string): Report => {
 
 // ---------- the actions ----------
 
-export type Action = 'approve' | 'sendBack' | 'note'
-export const ACTIONS: Action[] = ['approve', 'sendBack', 'note']
-export const LABELS: Record<Action, string> = { approve: '承認', sendBack: '差し戻し', note: 'メモ' }
-
+// The decision view's buttons are ACTIONS. Retry and Finish show only on the cards they apply to. Start and Cancel are
+// the board row's buttons (ROW_ACTIONS): the same confirm, run and read-again, without the view.
+export type Action = 'approve' | 'sendBack' | 'note' | 'retry' | 'finish' | 'start' | 'cancel'
+export const ACTIONS: Action[] = ['approve', 'sendBack', 'note', 'retry', 'finish']
+export const ROW_ACTIONS: Action[] = ['start', 'cancel']
+export const LABELS: Record<Action, string> = {
+  approve: '承認', sendBack: '差し戻し', note: 'メモ', retry: 'もう一度', finish: '完了にする', start: '始める', cancel: '取り消す',
+}
+// The only commands the extension runs for these: the id is checked before it gets here (validId in decide.ts).
+const ARGS: Record<Action, (id: string) => string[]> = {
+  approve: id => ['merge', id], sendBack: id => ['send-back', id, '-'], note: id => ['comment', id, '-'],
+  retry: id => ['start', id], start: id => ['start', id], finish: id => ['done', id], cancel: id => ['done', id],
+}
 // The arguments after `task`. The text, when there is one, goes on stdin (`-`).
-export const argsOf = (action: Action, id: string): string[] =>
-  action === 'approve' ? ['merge', id] : action === 'sendBack' ? ['send-back', id, '-'] : ['comment', id, '-']
-// A note only adds a comment; the other two change the card, so they ask first.
+export const argsOf = (action: Action, id: string): string[] => ARGS[action](id)
+// A note only adds a comment; the others change the card, so they ask first.
 export const confirms = (action: Action): boolean => action !== 'note'
 // Whether it takes the comment box's text (then the text must not be empty).
-export const takesText = (action: Action): boolean => action !== 'approve'
+export const takesText = (action: Action): boolean => action === 'sendBack' || action === 'note'
 // What the confirmation and the running line show: the command as you would type it.
 export const commandLine = (action: Action, id: string): string =>
   `task ${argsOf(action, id).join(' ')}${takesText(action) ? ' < コメント欄' : ''}`
+// The confirmation's question and its yes button.
+export const question = (action: Action, id: string, title: string): string => {
+  const t = `#${id} ${title}`
+  return action === 'start' ? `${t} を始めますか?` : action === 'retry' ? `${t} をもう一度動かしますか?`
+    : action === 'finish' ? `${t} を完了にしますか?` : action === 'cancel' ? `${t} を取り消しますか?`
+    : `${t} を${LABELS[action]}しますか?`
+}
+export const yesOf = (action: Action): string => action === 'retry' ? 'もう一度動かす'
+  : action === 'finish' || action === 'start' || action === 'cancel' ? LABELS[action] : `${LABELS[action]}する`
 
 // Approve on In review or Blocked with a PR (a research card has nothing to merge; wait for merge is approved already);
-// Send back on In review, wait for merge and Blocked (as `task send-back` takes them); Note on any card.
+// Send back on In review, wait for merge and Blocked (as `task send-back` takes them); Note on any card; Retry on
+// Blocked; Finish on In review without a PR (a research card: `task done` closes it); Start on Backlog; Cancel on
+// Backlog and Blocked.
 export const applies = (action: Action, status: string, pr: string): boolean => {
   const col = base(status)
   if (action === 'approve') return pr !== '' && (col === 'In review' || col === 'Blocked')
   if (action === 'sendBack') return col === 'In review' || col === 'wait for merge' || col === 'Blocked'
+  if (action === 'retry') return col === 'Blocked'
+  if (action === 'finish') return pr === '' && col === 'In review'
+  if (action === 'start') return col === 'Backlog'
+  if (action === 'cancel') return col === 'Backlog' || col === 'Blocked'
   return true
+}
+// Whether the view draws the button at all: Retry and Finish only where they apply, the others always (disabled if not).
+export const shows = (action: Action, status: string, pr: string): boolean =>
+  (action !== 'retry' && action !== 'finish') || applies(action, status, pr)
+
+// What `task start` printed, as one line: it exits 0 also when the card only became Ready (a card it waits for is not
+// done yet, or the slots are full) or was already running; only `status: In progress` means it started.
+export const startNote = (stdout: string): string => {
+  if (/\(no-op\)/.test(stdout)) return '何も変えていません(もう Ready か実行中です)'
+  const status = stdout.match(/^\s*status: (.+)$/m)?.[1]?.trim()
+  if (status === 'In progress') return '始まりました'
+  const waits = stdout.match(/^\s*waits_for: (.+?)(?: \(|$)/m)?.[1]
+  if (waits) return `Ready にしました。まだ始まっていません(待ち: ${waits})`
+  if (status === 'Ready') return 'Ready にしました。まだ始まっていません(空きができたら始まります)'
+  return status ? `まだ始まっていません(${status})` : ''
 }
 // The cards whose row has the decide button: those waiting on a person.
 export const DECIDE = ['In review', 'wait for merge', 'Blocked']

@@ -130,7 +130,7 @@ Kiro Workflows の `watch` が呼ぶ `kiro/task-events-watch` も同じものを
 ```
 
 `event` は列の名前(`Backlog`、`Ready`、`In progress`、`In review`、`Blocked`、`Done`)か、replanner が仕分けたときの
-`replan`、実行がいつもより長引いているときの `slow`、実行が予算を超えたときの `over budget`([予算と残高](#予算と残高))、
+`replan`、カードのエージェントの準備ができておらず `[runner] fallback` のエージェントで始めたときの `agent fallback`([エージェントの代わり](agents.md#エージェントの代わりrunner-fallback))、実行がいつもより長引いているときの `slow`、実行が予算を超えたときの `over budget`([予算と残高](#予算と残高))、
 エージェントが利用の上限に当たったときの `limit`(`agent`、`stage`、`until`。[利用の上限で止まった](#利用の上限で止まった))、
 止まった実行を続けたときの `resumed`、マージキューの出来事(`queued`、`updated`、`conflict-fix`、`ci-wait`、`ci-rerun`、
 `ci-rerun-result`、`merged`、`conflict`、`reverted`。[マージキュー](#マージキュー))、マージしたあとの GitHub のブランチの `branch`([マージしたあとのブランチ](#マージしたあとのブランチ))です。`reason`(Blocked の 1 行、`slow` では
@@ -153,7 +153,8 @@ In review、Blocked、replan のイベントには、人が判断するための
 | キー | 入るとき | 中身 |
 |---|---|---|
 | `verdict` | 自動レビューがあるとき | 自動レビューの判定(`pass`、`needs changes`、`blocked`) |
-| `reason` | Blocked | 止まった理由の 1 行 |
+| `reason` | Blocked | 止まった理由の 1 行(`## Blocked` の 1 行目。選択肢のある質問ではその質問) |
+| `choices` | Blocked で、エージェントが選択肢を書いたとき | `1. ...`、`2. ...`(おすすめには `(recommended)`)。`task send-back <番号> --choice` で答える |
 | `report` | PR のない In review(research タスク) | Report の要点(`### Summary` の箇条書きを 1 行にしたもの。要点のない古いレポートは、最初の `###` 見出しより前) |
 | `check` | レポートに `### How to check it yourself` があるとき | その最初の手順(番号を取って 1 行にしたもの)。手順を書けない変更では、その理由の 1 行 |
 | `review` | レポートに Please review があるとき | 項目を最大 3 つ。多いときは `(+N more)` を足す |
@@ -162,7 +163,7 @@ In review、Blocked、replan のイベントには、人が判断するための
 | `pr` | PR があるとき | PR の URL |
 
 長さには上限があります。1 項目 120 文字、`reason`・`report`・`check`・`question`・`answer`・`goal_change` は 240 文字で切り、
-1 件の要点は 1000 文字に収まります。
+`choices` は 1 つ 100 文字までで、最大 3 つです。選択肢のない 1 件の要点は 1000 文字に収まります。
 
 `task events` に `--digest` を付けると(`--next`、`--follow`、引数なしのどれでも)、イベントの行の下に要点を
 `  review: ...` のように字下げして出します。行に出ている `reason`、`decision`、`pr` は繰り返しません。
@@ -200,7 +201,7 @@ task-hub は出来事を書くその場で、同じ内容を通知として出�
 
 ```ini
 [notify]
-events = In review, Blocked, replan, Done, slow, update, conflict, autopilot, over budget   ; 既定。列の名前か replan、slow、over budget、update、マージキューの出来事をカンマ区切りで。空にすると通知しない
+events = In review, Blocked, replan, Done, slow, update, conflict, autopilot, over budget, agent fallback   ; 既定。列の名前か replan、slow、over budget、update、マージキューの出来事をカンマ区切りで。空にすると通知しない
 ntfy = https://ntfy.sh/<トピック>   ; 既定は空(送らない)。自分の ntfy サーバーなら https://<サーバー>/<トピック>
 ntfy_token = tk_...                ; 任意。アクセス制御のあるトピックのトークン(Authorization: Bearer で送る)
 ```

@@ -111,6 +111,30 @@ Goal に `Budget` の見出し(`##` でも `###` でも)を書くと、その実
 task-hub は Ready に移さず、PR もマージキューに入れません。引き継ぎのメモ、PRD、人がする手順のカードに書きます。
 箇条書き(`- Autopilot: off`)、強調(`**Autopilot: off**`)、終わりの句点でも効きます。
 
+### Review と Readiness(カードごとの Goldfish)
+
+`[runner] review_mode` と `[runner] readiness`([usage.md](usage.md))は、全部のカードに効きます。一部のカードだけで
+Goldfish を使うときは、そのカードの Goal に次の行を書きます。`Review:` はカードの行が `[runner]` の設定より優先します。
+`Readiness:` は、`[runner]` より厳しくするときだけ効きます(下)。
+
+```
+Review: goldfish
+Readiness: require
+```
+
+| 行 | 値 | 効くこと |
+|---|---|---|
+| `Review:` | `agent` / `goldfish` | 実装後の自動レビューの形([Goldfish のレビュー](#goldfish-のレビューrunner-review_mode))。research のカードは、書いても今までどおり agent |
+| `Readiness:` | `off` / `warn` / `require` | 始める前に `task check` の GO を求めるか([Ready の前の確かめ](#ready-の前の確かめtask-check))。`require` なら、オートパイロットも GO がないと Ready に移しません |
+
+- 書き方の揺れは `Autopilot: off` と同じに扱います(箇条書き、強調、大文字と小文字、終わりの句点)。全角のコロン
+  (`Readiness：require`)でも効きます。コードブロック(` ``` ` や `~~~` で囲んだ所)の中の `Review:`・`Readiness:` の行は、例として扱い、数えません
+  (`Autopilot: off` は、止める向きなので、コードブロックの中でも効きます)
+- `Readiness:` は門を厳しくするだけです(`off` < `warn` < `require`)。`[runner] readiness = require` のとき、
+  `Readiness: off` の行があっても GO を求めます。Issue を編集できる人ならだれでも行を書けるので、緩める向きには効かせません
+- 行がないカードは `[runner]` の設定のままです。知らない値(`Review: fish`)の行も、ないものとして扱います
+- `Review:` は、レビューの時点の Goal を読みます。実行の途中で書き足しても、そのあとのレビューから効きます
+
 Goal(Issue の本文)は GitHub 上でいつでも編集できます。ブロックされたタスクに答えるときも、本文に書き足してから
 カードを Ready に戻します。Issue や PR にコメントで書いてもかまいません([人のコメント](#人のコメント))。
 
@@ -246,6 +270,8 @@ checker =           ; task check のエージェント。空か agent = カー�
 ## Blocked                 <- only when stuck; everything else still gets written
 
 Need the Stripe test key.
+                           <- for a decision: a one-line question, then 2 or 3 options numbered from 1 and
+                              `Recommended: <number> (<why>)`; `task send-back <id> --choice <number>` answers
 
 ## Report
 
@@ -320,6 +346,7 @@ Please review の最後の項目は、人がコードを自分で探して理解
 
 実行が終わるたびに、task-hub は Issue に 1 件コメントします。先頭の `<!-- task-hub report -->` が目印で、
 いちばん新しいものがそのタスクの現在のレポートです。再実行のときはこれがエージェントに伝えられます。
+`## Blocked` は、エージェントが書いた全文がそのまま入ります(1 行目の後ろに、選択肢や説明があるとき)。
 
 ```markdown
 <!-- task-hub report -->
@@ -383,6 +410,9 @@ Decision: answered
   ユーザーの種類が Bot、または名前が `[bot]` で終わる)は入れません
 - エージェントは、コメントを Goal への追加の指示として扱い、レポートの Report の詳細(`### Details`)の中に `Comments:` で始まる箇条書きで、
   コメントごとに何をしたか、しなかったならその理由を書きます([worker/PROMPT.md](../worker/PROMPT.md) の最後の部分)
+- Blocked の質問に選択肢があるときの `task send-back <番号> --choice 2` も、`Answer: 2. ...` と `Question: ...` の
+  1 つの人のコメントになります。選択肢の形は、`## Blocked` の 1 行目が質問、続く `1.`、`2.`(最大 `3.`)が選択肢、
+  最後に任意の `Recommended: <番号>` です。形が崩れていれば選択肢なしとして読み、文で答えます
 - ターミナルからは `task comment <番号> "文"`(コメントだけ)と `task send-back <番号> "文"`(コメントして走らせ直す)で
   書けます。どちらも印のない、あなたのコメントになります([usage.md](usage.md#差し戻すtask-commenttask-send-back))
 - reviewer にも同じコメントが Goal のすぐ後に渡り、受け入れ条件と同じように 1 つずつ確かめます
