@@ -107,7 +107,7 @@ drift_report =                  ; 文書とコードの食い違いを調べる 
 queue = off               ; on: 承認した PR(task merge、wait for merge の列)を base に追いつかせ、競合を解き、チェックが通ったらマージする
 prefix = off              ; on: キューにない In review の PR も、競合したら承認の前に解いておく(マージはしない)
 revert = on               ; キューのマージで base の CI が赤くなったら、revert の PR を作ってキューを止める
-rerun = 1                 ; キューで落ちたチェックを同じコミットで 1 回だけ走らせ直す(既定)。0: すぐ Blocked。落ちたテストは task stats に出る
+rerun = 1                 ; キューで落ちたチェックを同じコミットで 1 回だけ走らせ直す(既定)。0: すぐ Blocked。落ちたテストは task stats に出る。runner が付かなかったチェックは別に 3 回まで
 
 [autopilot]
 repos = you/app           ; このリポジトリのカードは、承認(Ready)とマージを task-hub がする。[merge] queue = on と reviewer が要る
