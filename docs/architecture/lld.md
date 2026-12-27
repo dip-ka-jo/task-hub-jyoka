@@ -32,8 +32,8 @@ flowchart TB
     sharing["sharing<br/>share_config、share_body、share_column、TeamGitHub(つなぎ手)、to_team、add_closes、share_pr"]
     sync["sync<br/>sync: 片付け、止まった実行、マージ、開始、アーカイブ<br/>delete_merged_branch、repo_setting_lines"]
     readiness["readiness<br/>cmd_check、readiness_check、goldfish、at_once、ReadinessResult、readiness_gate、<br/>set_readiness、latest_readiness、goal_hash"]
-    runone["one run<br/>cmd_run、run_task、run_worker、review_loop、run_review、review_scope、light_scope、review_by、combine_reviews、<br/>run_replan、finish、set_review、upsert_pr"]
-    start["starting a run<br/>launch、start_run、ensure_worktree、copy_env_files、write_rules、goal_budget、run_setup、check_balance、human_comments、build_prompt、<br/>run_agent_process、Watchdog、as_agent、git_shared、shared_read、shared_write、Steps、agent_usage、over_budget"]
+    runone["one run<br/>cmd_run、run_task、run_worker、review_loop、run_review、review_scope、light_scope、review_by、combine_reviews、<br/>run_replan、finish、stage_all、set_review、upsert_pr"]
+    start["starting a run<br/>launch、start_run、ensure_clone、ensure_worktree、copy_env_files、write_rules、goal_budget、run_setup、check_balance、human_comments、build_prompt、<br/>run_agent_process、Watchdog、as_agent、git_shared、shared_read、shared_write、Steps、agent_usage、over_budget"]
     herdr["herdr<br/>task_workspace、close_herdr、herdr_json"]
     runstate["run state<br/>load_run、save_run、write_atomic、alive、check_slow、record_run、<br/>resumable、relaunch、stop_left_agent、<br/>usage_limit、limit_stop、limit_resumed、limit_relaunch、agent_limits"]
     boardl["board<br/>gh、graphql、board、tasks、fetch_items、shared_items、set_status、<br/>set_text、move_to_top、archive_overflow、emit、notify、comment、issue"]
@@ -394,6 +394,25 @@ flowchart TB
 その場の再開の前に、kill されたエージェントのグループに残ったもの(エージェントが始めたテストやサブエージェント)を
 SIGKILL で止めます。止まらなければ再開しません。
 
+#### macOS の Unicode の名前(`ensure_clone`、`stage_all`)
+
+macOS のファイルシステム(APFS)は、同じ名前の NFC(濁点つきの 1 文字)と NFD(文字と濁点の 2 つ)を 1 つのファイルとして
+扱います。ディスク上の名前は作ったときの形のままです。macOS の git は `git clone` のときに `core.precomposeunicode=true` を
+設定し、ディスク上の名前を NFC として読みます。すると、リポジトリが NFD の名前で追跡しているファイルが、追跡していない
+NFC の名前のファイルに見え、`git add -A` が同じ中身をもう 1 つの名前で足します。
+
+- `ensure_clone` は、macOS で clone の `core.precomposeunicode` が `false` でなければ `false` にします。clone を作るたびではなく
+  呼ぶたびに見るので、前からある clone も次の実行で直ります(`task update` での移行は要りません)。worktree は clone の設定を
+  共有するので、エージェント自身の `git status` にも重複は見えません。
+- worktree の `add -A` はすべて `stage_all` を通します。macOS では、足した後に、HEAD になく今度足された非 ASCII の名前のうち、
+  index にすでにある名前と NFC にすると同じになるものを index から外します(`update-index --force-remove`。名前はどちらも
+  `-c core.precomposeunicode=false` で、index の形のまま読み書きする)。設定が `false` でも、エージェントが NFD の名前の
+  ファイルを消して NFC の名前で作り直すと、ディスクの名前が NFC になって同じことが起きるためです。追跡している名前の
+  ほうが同じファイルを指すので、中身の変更はそちらに入ります。外したときは、`finish` がログに
+  `== left out <名前>: ...` を 1 行出します。止めて Blocked にはしません。人が直すのも同じ `rm --cached` になるためです。
+- Linux と Windows では何もしません(設定も書かず、`stage_all` は `add -A` だけ)。NFC と NFD の名前は別のファイルなので、
+  両方を足すのが正しいことがあります。
+
 #### 利用の上限(`usage_limit`、`limit_stop`、`limit_relaunch`)
 
 `agent_process` は、`task _run` の中のエージェント(実装、差し戻し、reviewer、goldfish の各視点、replanner)の出力のうち、
@@ -700,6 +719,11 @@ stateDiagram-v2
 - `autopilot_off` は `tasks()` が Issue の本文(ITEMS_QUERY ですでに読んでいる)から `AUTOPILOT_OFF`(行全体が
   `autopilot: off`。大文字と小文字、前後の空白、箇条書きの印、`*`、`_`、`` ` ``、終わりの `.` を問わない)で求めます。
   実行の記録には保存しません
+- 同じ書き方の `Review:`・`Readiness:` の行は、`goal_setting`(`GOAL_SETTING` に名前と値の候補を入れた正規表現)で
+  読みます。`tasks()` がカードの `review_mode`・`readiness_mode` に入れ(値の候補にない値は空、つまり行がないのと同じ)、
+  `readiness_gate`・`sync` の warn・`list_lines` の列は `card_readiness`(カードの値、なければ `[runner] readiness`)で
+  判定します。レビューの段は、その時点の Issue の本文から `Review:` を読み、なければ `review_mode()` です。
+  `task review --no-write` は `--mode`、カードの値、`review_mode()` の順です。どれも実行の記録とキャッシュには保存しません
 
 ### 4.10 Ready の前の確かめ(`task check`、`readiness_gate`)
 
@@ -797,7 +821,7 @@ sequenceDiagram
 | `state/events.jsonl` | `emit`(追記) | /chief、Kiro、Pi、mod、`task events`、`task stats`(`flaky_lines` が `ci-rerun` と `ci-rerun-result` を読む)、`task digest` | JSON Lines |
 | `state/metrics.jsonl` | `record_run`(追記) | `task stats`、`task digest`、mod の実績、`slow_threshold`、`budget_limits` | JSON Lines |
 | `state/checks.jsonl` | `cmd_check`(追記) | `task stats`(`checks_line`) | JSON Lines。`{id, title, repo, agent, ref, commit, goal, started, finished, seconds, verdict, blocking, minor, written, usage}`。`usage` は metrics と同じ起動ごとの形。metrics に入れないのは、そこを読むものが実行を数えるため |
-| `state/readiness.json`、`state/readiness.lock` | `note_readiness`(`readiness_gate`、`cmd_check`。lock を持って読み、変えて書く) | `readiness_gate` | `{key, cards: {id: {read, research, verdict, hash}}}`。`key` は `board_config()` |
+| `state/readiness.json`、`state/readiness.lock` | `note_readiness`(`readiness_gate`、`cmd_check`。lock を持って読み、変えて書く) | `readiness_gate`、task-rs の TUI(Details の `readiness`、`rust/src/gate.rs`。読むだけ) | `{key, cards: {id: {read, research, verdict, hash}}}`。`key` は `board_config()`。形を変えたら `rust/` も合わせる |
 | `state/runs/<id>.check.lock` | `cmd_check`(中身は空) | `cmd_check` | 同じカードの `task check` を 1 つにする |
 | `state/logs/<id>-check.log` | `cmd_check` | 人 | テキスト。Goldfish の出力(`Steps`)と段の行 |
 | `state/board-cache.json` | `fetch_items`(開いているカードを読んだとき) | `task list`、Kiro の拡張(Goal のタブ。`items[].content.body`) | `{key, fetched_at, items}` |
@@ -810,7 +834,7 @@ sequenceDiagram
 | `state/intake.json` | `cmd_intake`(文を 1 つ扱う前に) | `cmd_intake`(つなぎ直すとき、起動したとき) | `{since}`。最後に扱った ntfy の文の id(ntfy の `since=` に渡す) |
 | `state/action.key` | `action_key`(初めて要るとき。0600。一時ファイルから `os.link` で置くので、2 つのプロセスが同時に作っても 1 つ) | `action_token`(`task _run` の通知、`task intake`) | 64 文字の 16 進。ボタンのトークンの HMAC-SHA256 の鍵。どこにも送らない |
 | `state/intake-actions.json` | `action_message`(ボタンを実行したあと) | `action_message` | `{used: {トークン: 時刻}}`。実行したトークン(新しい順に `ACTIONS_USED_MAX` 個) |
-| `share/repos/<owner>/<name>` | `ensure_clone`(`[sandbox] mode = user` では専用ユーザー) | worktree の元 | git |
+| `share/repos/<owner>/<name>` | `ensure_clone`(`[sandbox] mode = user` では専用ユーザー) | worktree の元 | git。macOS では `core.precomposeunicode=false`(4.3 の「macOS の Unicode の名前」) |
 | `share/worktrees/<id>` | `ensure_worktree`、エージェント(`[sandbox] mode = user` ではどちらも専用ユーザー。task-hub の読み書きも `shared_read`、`shared_write` でそのユーザーから) | `finish`、`cleanup`、Kiro の拡張(変更のタブ。読むだけの git) | git worktree |
 | `share/worktrees/<id>/.claude/settings.local.json` | `write_rules`(Goal に Rules があるとき) | エージェント(Claude Code) | JSON。`permissions` の `allow` / `ask` / `deny`。`.git/info/exclude` でコミットしない |
 | `share/worktrees/<id>/.task-durable/` | B の実行役(`durable/`、`[agents] durable` のときだけ) | B の実行役、比べる実験(`*.usage.json`) | `<session>.sqlite`(と `-wal`、`-shm`。Pi Durable の会話とタスク)、`<session>.lock`(持ち主の pid。O_EXCL で作り、死んだ持ち主のものは取り直す)、`<session>.groups/<番号>`(動いている bash のコマンドのプロセスグループ。`group-shell` がコマンドの間だけ置き、中身はグループの先頭の開始時刻(`ps` の `lstart`)。次の起動は、先頭がまだその `group-shell`(pid、pgid、開始時刻が同じ)のグループだけを止め、ファイルは全部消す。Pi Durable が SIGKILL で止めたコマンド(timeout、SIGTERM での close)のファイルは残るため)、`<session>.usage.json`(`harness.usage()`)、`.gitignore`(`*`。task-hub はコミットしない)。`cleanup` が worktree と一緒に消す |
@@ -1167,6 +1191,9 @@ v2 のセッションのファイルに残ることを 2.28.0 で確かめた)�
 28. `task update` は、ボードの拡張が入っていて版が古い IDE にだけ、そのリリースの VSIX を入れる。拡張のない IDE には
     何もしない。VSIX が取れない、入れられないときも更新は成功し、手で入れる案内を出す。VSIX の版は `bin/task` の
     `VERSION` と同じ(`npm run package`)
+29. macOS で、リポジトリが NFD の名前で追跡しているファイルは、PR に NFC の名前でもう一度入らない。エージェントが
+    `precomposeunicode` を戻しても、そのファイルを NFC の名前で作り直しても同じ(作り直した中身は追跡している名前の変更になる)。
+    Linux と Windows の `add -A` は足す前と同じ
 
 ## 10. テストの仕組み
 

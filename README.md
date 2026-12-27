@@ -87,7 +87,7 @@ flowchart LR
 
 task-hub took every picture here itself, on a made-up board ([docs/media.md](docs/media.md)).
 
-- **Goal check before Ready.** `task check <id>` has agents that know only the Goal and the code ([Goldfish](https://egm.dev/)) say GO or NO-GO ([how](docs/task-format.md#ready-の前の確かめtask-check)).
+- **Goal check before Ready.** `task check <id>` has agents that know only the Goal and the code ([Goldfish](https://egm.dev/)) say GO or NO-GO. For one card only, write a `Readiness: require` line in its Goal ([how](docs/task-format.md#ready-の前の確かめtask-check)).
 - **Continue after a stop.** A run stopped by a crash or a restart resumes once; one stopped by the usage limit waits for the reset ([how](docs/operations.md#利用の上限で止まった)).
 - **Alerts.** You need not watch: In review, Blocked, and runs over budget reach the OS or your phone without an LLM ([how](docs/notifications.md)).
 - **Merge queue.** `task merge` approves a PR. task-hub brings it up to date, waits for its checks, and merges it, one per repository at a time ([how](docs/operations.md#マージキュー)).
@@ -125,6 +125,7 @@ agent = claude
 Each run is reviewed before its PR by the same agent in a fresh context. To turn that off, add `reviewer = off`
 under `[runner]`. After a send-back, the next review checks only the findings and what changed since; `re_review = full`
 reads the whole PR again ([how](docs/task-format.md#差し戻しの後のレビューrunner-re_review)).
+For a Goldfish review of one card only, write a `Review: goldfish` line in its Goal ([how](docs/task-format.md#review-と-readinessカードごとの-goldfish)).
 A PR that changes only documents gets a light review of the Goal and the diff; `light_review = off` reviews it in full
 ([how](docs/task-format.md#docs-だけの変更の軽い確かめrunner-light_review)).
 [docs/setup.md](docs/setup.md) tells you how to prepare the GitHub Project (columns and fields), install the

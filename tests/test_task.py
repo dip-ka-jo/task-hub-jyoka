@@ -28,6 +28,7 @@ import tempfile
 import threading
 import time
 import types
+import unicodedata
 import unittest
 import unittest.mock
 import urllib.parse
@@ -36,7 +37,7 @@ from pathlib import Path
 
 BIN = Path(__file__).resolve().parent.parent / "bin" / "task"
 TASK_HUB = BIN.parent / "task_hub.py"  # the code bin/task starts: the tests load it as a module
-SCOPE = BIN.parent.parent / "tests" / "ci" / "scope.py"  # what CI runs for a change (docs only or not)
+SCOPE = BIN.parent.parent / "tests" / "ci" / "scope.py"  # what CI runs for a change (all the tests or a part)
 DURABLE = BIN.parent.parent / "durable"  # B's runner (durable/README.md)
 PI_GROUPS = BIN.parent.parent / "pi" / "task-groups.ts"  # pi's bash through worker/group-shell (-e in the built-in pi)
 GROUP_SHELL = BIN.parent.parent / "worker" / "group-shell"  # what pi's and Claude Code's tool commands run in
@@ -592,6 +593,13 @@ if mode == "docsonly":  # a PR of docs alone (tests/ci/scope.py): the README and
 if mode == "docsagents":  # Markdown, but one an agent reads as its instructions: not a document (is_doc)
     Path("README.md").write_text("app, see AGENTS.md\n")
     Path("AGENTS.md").write_text("# Agents\n\nRun the tests first.\n")
+if mode == "nfcagain":  # deletes the repo's NFD-named file and makes it anew under its NFC name, with new content
+    import unicodedata
+    nfd = next(n for n in os.listdir(".") if not n.isascii())
+    os.remove(nfd)
+    Path(unicodedata.normalize("NFC", nfd)).write_text("made anew\n")
+if mode == "precompose":  # turns git's precomposeunicode back on (the clone's config is the agent's to write)
+    subprocess.run(["git", "config", "core.precomposeunicode", "true"], check=True)
 if mode == "pycache":  # the test run left bytecode behind, in a repo without a .gitignore
     Path("__pycache__").mkdir(exist_ok=True)
     Path("__pycache__/hello.cpython-310.pyc").write_bytes(b"\x00bytecode")
@@ -2551,6 +2559,31 @@ class TaskTest(unittest.TestCase):
         prompt, = [c["prompt"] for c in self.reviewer_calls()]
         self.assertIn("# Agent report", prompt)
         self.assertNotIn("# Goldfish review", prompt)
+
+    def add_goal_line(self, tid, line):
+        """What the human writes in the Goal on GitHub: one more line at its end."""
+        db = self.gh()
+        db["issues"][tid]["body"] += f"\n\n{line}\n"
+        self.save_db(db)
+
+    def test_a_review_line_in_the_goal_chooses_that_cards_review_mode_over_the_config(self):
+        for config_mode, line, expected in (("agent", "- **Review: goldfish**", "goldfish"),
+                                            ("goldfish", "review: AGENT.", "agent"),
+                                            ("", "Review: fish", "agent")):  # an unknown value: as if not written
+            with self.subTest(config_mode or "default", line=line):
+                self.write_config(reviewer=True, review_mode=config_mode)
+                tid, plain = self.new("ok", "with the line"), self.new("ok", "without")
+                self.add_goal_line(tid, line)
+                for t in (tid, plain):
+                    self.task("start", t)
+                    self.assertEqual(self.wait(t), "In review")
+                self.assertEqual(self.review_line(self.comments(tid)[-1])["mode"], expected)
+                self.assertEqual(self.review_line(self.comments(plain)[-1])["mode"], config_mode or "agent")
+        research = self.new("nochange REVIEW=boldpass", "Compare search libraries", "jyoka/app", "--research")
+        self.add_goal_line(research, "Review: goldfish")  # a research report is its deliverable: still the one reviewer
+        self.task("start", research)
+        self.assertEqual(self.wait(research), "In review")
+        self.assertIn("# Agent report", self.reviewer_calls()[-1]["prompt"])
 
     def test_review_trial_reviews_a_commit_in_either_mode_and_writes_nothing(self):
         """`task review --no-write`: what docs/lessons.md compares the modes with, on past cards' PRs."""
@@ -5488,6 +5521,58 @@ class TaskTest(unittest.TestCase):
         self.assertNotIn("__pycache__", files)
         self.assertNotIn("stray.pyc", files)
 
+    NFD = unicodedata.normalize("NFD", "\u30c9\u30ad\u30e5\u30e1\u30f3\u30c8.csv")  # a Japanese name, as macOS's tools spell it
+
+    def nfd_file_on_origin(self):
+        """A file tracked under its NFD name (dakuten apart), as a Mac pushes it: git on macOS sets precomposeunicode
+        on a new clone, so task-hub's clone read it as NFC and `add -A` added it again under that name."""
+        bare = self.root / "origins" / "jyoka/app.git"
+        seed = self.root / "seed-nfd"
+        raw = ["git", "-c", "core.precomposeunicode=false", "-C", str(seed)]
+        subprocess.run(["git", "clone", "-q", str(bare), str(seed)], check=True, capture_output=True)
+        (seed / self.NFD).write_text("keyword,volume\n")
+        subprocess.run([*raw, "add", "-A"], check=True)
+        subprocess.run([*raw, "commit", "-qm", "nfd"], check=True, env=self.env)
+        subprocess.run([*raw, "push", "-q", "origin", "main"], check=True, capture_output=True)
+        shutil.rmtree(seed)
+
+    def pr_paths(self, tid):
+        """The paths the task's branch changes from main, byte for byte as git keeps them (status letter, path)."""
+        bare = self.root / "origins" / "jyoka/app.git"
+        out = subprocess.run(["git", "-c", "core.precomposeunicode=false", "-C", str(bare), "diff", "--name-status",
+                              "--no-renames", "-z", "main", f"task/{tid}"], capture_output=True, text=True).stdout
+        parts = [x for x in out.split("\0") if x]
+        return sorted(zip(parts[::2], parts[1::2]))
+
+    # precomposeunicode exists only in git for macOS: elsewhere this run passes as it did before the fix
+    def test_file_with_an_nfd_name_is_not_added_again_under_its_nfc_name(self):
+        self.nfd_file_on_origin()
+        tid = self.new("ok")
+        self.task("start", tid)
+        self.assertEqual(self.wait(tid), "In review")
+        self.assertEqual(self.pr_paths(tid), [("A", "hello.txt")])
+        if sys.platform == "darwin":  # the clone task-hub made is set so, for the agent's own git too
+            clone = self.root / ".local/share/task-hub/repos/jyoka/app"
+            self.assertEqual(subprocess.run(["git", "-C", str(clone), "config", "core.precomposeunicode"],
+                                            capture_output=True, text=True).stdout.strip(), "false")
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS takes a name in NFC and in NFD as one file; Linux does not")
+    def test_nfd_named_file_is_not_doubled_when_the_agent_turns_precompose_back_on(self):
+        self.nfd_file_on_origin()
+        tid = self.new("precompose")
+        self.task("start", tid)
+        self.assertEqual(self.wait(tid), "In review")
+        self.assertEqual(self.pr_paths(tid), [("A", "hello.txt")])
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS takes a name in NFC and in NFD as one file; Linux does not")
+    def test_nfd_named_file_made_anew_under_its_nfc_name_stays_one_file(self):
+        self.nfd_file_on_origin()
+        tid = self.new("nfcagain")
+        self.task("start", tid)
+        self.assertEqual(self.wait(tid), "In review")
+        self.assertEqual(self.pr_paths(tid), [("A", "hello.txt"), ("M", self.NFD)])  # its new content, its old name
+        self.assertIn("under its other Unicode form", (self.root / f".local/state/task-hub/logs/{tid}.log").read_text())
+
     def test_reviewer_sees_the_goal_and_new_files(self):
         self.write_config(reviewer=True)
         tid = self.new("ok")
@@ -8135,7 +8220,7 @@ class TaskTest(unittest.TestCase):
                         str(clone)], check=True, capture_output=True)
         scope = subprocess.run([sys.executable, str(SCOPE), "origin/main"], cwd=clone, capture_output=True, text=True,
                                env={**os.environ, "GITHUB_OUTPUT": ""}, check=True)
-        self.assertEqual(scope.stdout, "docs_only=true  # 2 file(s) changed, all docs: only the docs tests\n")
+        self.assertEqual(scope.stdout, "scope=docs  # 2 file(s) changed, all docs: only the docs tests\n")
         url = self.pr(tid)["url"]
         db = self.gh()
         db["checks"] = {url: [{"name": name, "bucket": "pending", "required": True,
@@ -9436,7 +9521,7 @@ class TaskTest(unittest.TestCase):
         help_ = self.task("help")
         commands = sorted(set(re.findall(r"^  task (\w+)", help_, re.M)))
         self.assertIn("list", commands)
-        for name, heading in (("README.md", "## Commands"), ("README.ja.md", "## コマンド")):
+        for name, heading in (("README.ja.md", "## コマンド"), ("README.md", "## Commands")):
             with self.subTest(name):
                 readme = (BIN.parent.parent / name).read_text()
                 table = readme.split(heading, 1)[1].split("\n## ", 1)[0]
@@ -10181,6 +10266,45 @@ class TaskTest(unittest.TestCase):
         self.write_config(readiness="sometimes")
         self.assertIn("[runner] readiness must be off, warn or require", self.task(code=1))
 
+    def test_a_readiness_line_in_the_goal_gates_that_card_when_the_config_is_off(self):
+        self.write_config()
+        gated, plain = self.new("ok READY=go", "gated"), self.new("ok", "plain")
+        self.add_goal_line(gated, "- Readiness: **require**")
+        for t in (gated, plain):
+            self.move(t, "Ready")
+        out = self.task()
+        self.assertEqual(self.wait(plain), "In review")
+        self.assertEqual(self.status(gated), "Ready")
+        self.assertIn(f"readiness: its Goal was never checked (`task check {gated}`)", out)
+        listed = self.task("list")
+        self.assertIn("waits_for,readiness}", listed)  # the column, though [runner] readiness is off
+        self.task("check", gated)
+        self.task()
+        self.assertEqual(self.wait(gated), "In review")
+
+    def test_a_readiness_off_line_lets_a_card_start_without_a_go_under_require(self):
+        self.write_config(readiness="require")
+        free, held = self.new("ok", "free"), self.new("ok", "held")
+        self.add_goal_line(free, "Readiness: off")
+        for t in (free, held):
+            self.move(t, "Ready")
+        self.task()
+        self.assertEqual(self.wait(free), "In review")
+        self.assertEqual(self.status(held), "Ready")
+
+    def test_a_readiness_line_keeps_autopilot_from_moving_that_card_without_a_go(self):
+        self.write_config("[autopilot]\nrepos = jyoka/app\n[merge]\nqueue = on\n", reviewer=True)
+        gated = self.new("ok READY=go", "gated")  # [runner] readiness is off: only its own line holds it
+        self.add_goal_line(gated, "Readiness: require")
+        self.task()
+        self.task()
+        self.assertEqual(self.status(gated), "Backlog")
+        self.assertEqual(self.autopilot_events(gated), [])
+        self.task("check", gated)
+        self.task()
+        self.assertEqual(self.wait(gated), "In review")
+        self.assertEqual(self.autopilot_events(gated)[0], "ready")
+
 
 class ArchitectureBriefTest(unittest.TestCase):
     """Task 317: the Architecture Brief's template and stage table (docs/architecture-brief.md), the Architect critic
@@ -10247,7 +10371,7 @@ class ArchitectureBriefTest(unittest.TestCase):
         self.assertTrue((self.ROOT / "skills/chief" / "../../docs/architecture-brief.md").resolve().is_file())
 
     def test_both_readmes_link_the_brief(self):
-        for name in ("README.md", "README.ja.md"):
+        for name in ("README.ja.md", "README.md"):
             with self.subTest(name):
                 self.assertIn("(docs/architecture-brief.md)", (self.ROOT / name).read_text())
 

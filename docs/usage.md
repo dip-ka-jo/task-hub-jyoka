@@ -68,10 +68,10 @@ replanner = agent       ; worker 自身の Blocked を仕分けて Issue にコ�
 parallel = 5            ; 同時に動かすタスクの数(既定 5)。性能の低い PC では 1 か 2 にする
 review_retries = 2      ; needs changes で worker に差し戻す回数(既定 2。レビューは最大 3 回。0 で差し戻さない)
 review_stop_blocking = 3 ; 差し戻しのあとの blocking がこの件数以下なら、差し戻さず人に回す(既定 3。0 で使わない)
-review_mode = agent     ; reviewer に渡すもの。agent(既定。レポートも)/ goldfish(Goal とコードだけ。2 つの視点)
+review_mode = agent     ; reviewer に渡すもの。agent(既定。レポートも)/ goldfish(Goal とコードだけ。2 つの視点)。カードの Goal の `Review:` の行が優先
 re_review = delta       ; 差し戻しの後のレビュー。delta(既定。前の指摘とその後の変更だけを 1 体で)/ full(PR の全部を読み直す)
 light_review = docs     ; 文書だけの PR のレビュー。docs(既定。Goal と差分だけを 1 体で)/ off(ほかの PR と同じく全部を読む)
-readiness = warn        ; Ready のカードを始める前に task check の GO を求めるか。off / warn(既定)/ require
+readiness = warn        ; Ready のカードを始める前に task check の GO を求めるか。off / warn(既定)/ require。カードの Goal の `Readiness:` の行が優先
 checker =               ; task check の Goldfish のエージェント。空か agent = カードの Agent 欄
 limit_resume = on       ; エージェントが利用の上限で止まったら、戻る時刻に再開する(既定 on。off で今までどおりの Blocked)
 

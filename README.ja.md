@@ -83,7 +83,7 @@ flowchart LR
 
 どの画像も、task-hub が架空のボードで自分で撮ったものです([docs/media.md](docs/media.md))。
 
-- **Ready の前に Goal を確かめる**: `task check <番号>` で、Goal とコードしか知らないエージェント([Goldfish](https://egm.dev/))が GO / NO-GO を出します([詳しく](docs/task-format.md#ready-の前の確かめtask-check))
+- **Ready の前に Goal を確かめる**: `task check <番号>` で、Goal とコードしか知らないエージェント([Goldfish](https://egm.dev/))が GO / NO-GO を出します。カードごとに決めるなら、Goal に `Readiness: require` の行を書きます([詳しく](docs/task-format.md#ready-の前の確かめtask-check))
 - **止まっても続きから**: クラッシュや再起動で止まった実行は 1 回だけ再開し、利用の上限で止まった実行は上限が戻るのを待ちます([詳しく](docs/operations.md#利用の上限で止まった))
 - **通知**: 見張らなくても、In review、Blocked、予算超えを、LLM を使わずに OS かスマートフォンに知らせます([詳しく](docs/notifications.md))
 - **マージキュー**: `task merge` で承認した PR を、base に追いつかせ、チェックを待ってマージします。1 つのリポジトリで 1 度に 1 本です([詳しく](docs/operations.md#マージキュー))
@@ -119,6 +119,7 @@ agent = claude
 ```
 
 実行は PR の前に、同じエージェントが新しいコンテキストでレビューします。外すときは `[runner]` に `reviewer = off` を書きます。
+カードごとに Goldfish のレビューにするなら、Goal に `Review: goldfish` の行を書きます([詳しく](docs/task-format.md#review-と-readinessカードごとの-goldfish))。
 差し戻しの後のレビューは、前の指摘と、その後に変わった所だけを確かめます。`re_review = full` なら PR の全部を読み直します
 ([詳しく](docs/task-format.md#差し戻しの後のレビューrunner-re_review))。
 文書だけを変えた PR は、Goal と差分だけを読む軽い確かめにします。`light_review = off` なら全部を読むレビューにします

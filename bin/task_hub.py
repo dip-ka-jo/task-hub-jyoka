@@ -28,6 +28,7 @@ import signal
 import sys
 import threading
 import time
+import unicodedata
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
@@ -128,6 +129,9 @@ ALWAYS_NOTIFY = {"reverted"}  # the merge queue undid a merge that turned the ba
 # Patterns like this one are kept as strings for re.search and the like, which compile one the first time it is used
 # and keep it: compiling them all at every start took about 10 ms on an efficiency core (docs/benchmark.md)
 AUTOPILOT_OFF = r"(?im)^[ \t]*(?:[-*+][ \t]+)?[*_`]*autopilot[*_`]*:[*_`]*[ \t]*[*_`]*off[*_`]*\.?[*_`]*[ \t]*$"
+# a line of the Goal that sets one [runner] key for this one card, written as AUTOPILOT_OFF is: `Review: goldfish`,
+# `Readiness: require` (docs/task-format.md). {key} and {values} are filled in by goal_setting
+GOAL_SETTING = r"(?im)^[ \t]*(?:[-*+][ \t]+)?[*_`]*{key}[*_`]*:[*_`]*[ \t]*[*_`]*({values})[*_`]*\.?[*_`]*[ \t]*$"
 # a live run is "slow" once it runs SLOW_TIMES the median of its agent's finished runs, at least SLOW_FLOOR;
 # with fewer than SLOW_MIN_RUNS finished runs, after SLOW_DEFAULT. Constants on purpose: nothing to configure
 SLOW_TIMES, SLOW_FLOOR, SLOW_DEFAULT, SLOW_MIN_RUNS = 3, 15 * 60, 30 * 60, 3
@@ -823,6 +827,13 @@ def review_mode():
     return mode
 
 
+def goal_setting(body, key, values):
+    """The value of the Goal's `<key>: <value>` line for one of values, lowercased; "" when it has none. A value not
+    in values counts as no line: the card follows [runner], as it did before the line was written."""
+    found = re.search(GOAL_SETTING.format(key=key, values="|".join(values)), body or "")
+    return found.group(1).lower() if found else ""
+
+
 def re_review():
     """[runner] re_review: delta (the default: a review after a retry reads only the findings it was sent back with and
     the change since, unless that change is big: review_scope) or full (it reads the whole pull request again)."""
@@ -1262,6 +1273,8 @@ def tasks(include_done=False, max_age=0):
                           for n in (content.get("blockedBy") or {}).get("nodes") or [] if n]}
         t["mentioned"] = mentioned_blockers(content.get("body") or "")
         t["autopilot_off"] = bool(re.search(AUTOPILOT_OFF, content.get("body") or ""))
+        t["review_mode"] = goal_setting(content.get("body"), "review", REVIEW_MODES)  # over [runner] review_mode
+        t["readiness_mode"] = goal_setting(content.get("body"), "readiness", READINESS_MODES)  # over [runner] readiness
         t["goal_hash"] = goal_hash(content.get("body") or "")  # a readiness verdict counts for this Goal only
         result.append({**load_run(t["id"]), **t})
     statuses = {t["id"]: t["status"] for t in result}
@@ -1946,9 +1959,35 @@ def ensure_clone(repo):
             # leaves the user's global git config alone
             run("git", "clone", "-q", "-c", "credential.helper=", "-c", f"credential.helper=!{GH} auth git-credential",
                 f"https://github.com/{repo}.git", d, check=True)
+    if sys.platform == "darwin" and git_shared(d, "config", "--get", "core.precomposeunicode").stdout.strip() != "false":
+        # git on macOS reads the names on disk as NFC (git clone sets this): a file the repo tracks under its NFD name
+        # then looks untracked, and `add -A` adds it once more under its NFC name. Set on every clone, old ones too
+        git_shared(d, "config", "core.precomposeunicode", "false", check=True)
     git_shared(d, "fetch", "-q", "--prune", "origin", check=True)
     git_shared(d, "remote", "set-head", "origin", "--auto")
     return d
+
+
+def stage_all(wt):
+    """git add -A in a worktree; the paths left out again (lld.md, Unicode names on macOS). macOS takes a name in NFC
+    and the same name in NFD as one file, so a new path that differs from one the index already has only in that
+    form is never a file the agent made: it is that file again (precomposeunicode on, or a file deleted and made anew
+    under the other form). It is taken out of the index; the tracked name keeps the file's content."""
+    git_shared(wt, "add", "-A", check=True)
+    if sys.platform != "darwin":
+        return []
+    raw = ("-c", "core.precomposeunicode=false")  # names as the index has them, and argv not turned into NFC
+    added = [p for p in git_shared(wt, *raw, "diff", "--cached", "--name-only", "--diff-filter=A", "--no-renames", "-z",
+                                   "HEAD", "--").stdout.split("\0") if p and not p.isascii()]
+    if not added:
+        return []
+    new = set(added)
+    tracked = {unicodedata.normalize("NFC", p): p for p in git_shared(wt, *raw, "ls-files", "-z").stdout.split("\0")
+               if p and not p.isascii() and p not in new}
+    twins = [p for p in added if unicodedata.normalize("NFC", p) in tracked]
+    if twins:
+        git_shared(wt, *raw, "update-index", "--force-remove", "--", *twins, check=True)
+    return twins
 
 
 def check_base(base):
@@ -2846,7 +2885,7 @@ def build_prompt(t, i, comments=""):
 def staged_diff(t):
     """The whole PR as it will be pushed: all files, new ones included, from where the branch left its base."""
     wt = t["worktree"]
-    git_shared(wt, "add", "-A", check=True)
+    stage_all(wt)
     fork = git_shared(wt, "merge-base", base_ref(t, wt), "HEAD").stdout.strip() or "HEAD"
     return git_shared(wt, "diff", "--cached", fork, "--").stdout
 
@@ -2854,7 +2893,7 @@ def staged_diff(t):
 def pr_files(t):
     """The paths the whole PR changes (staged_diff): added, changed, deleted, and both sides of a rename."""
     wt = t["worktree"]
-    git_shared(wt, "add", "-A", check=True)
+    stage_all(wt)
     fork = git_shared(wt, "merge-base", base_ref(t, wt), "HEAD").stdout.strip() or "HEAD"
     return [p for p in git_shared(wt, "diff", "--cached", "--name-only", "--no-renames", "-z", fork, "--")
             .stdout.split("\0") if p]
@@ -2896,7 +2935,7 @@ def branch_compare(t, base):
 
 def snapshot(wt):
     """Everything in the worktree, staged, as (tree, HEAD): what a read-only helper must leave as it found it."""
-    git_shared(wt, "add", "-A", check=True)
+    stage_all(wt)
     return (git_shared(wt, "write-tree", check=True).stdout.strip(),
             git_shared(wt, "rev-parse", "HEAD", check=True).stdout.strip())
 
@@ -4031,8 +4070,9 @@ def run_review(t, report, say, usage=None, state=None):
     set_stage(t, "review")
     i = issue(t)
     comments = comments_file(t).read_text().strip() if comments_file(t).exists() else ""
-    # a research task's report is its deliverable: a review without it would have nothing to judge
-    mode = "agent" if t.get("research") else review_mode()
+    # a research task's report is its deliverable: a review without it would have nothing to judge. Otherwise the
+    # Goal's `Review:` line, as the Goal reads now, over [runner] review_mode
+    mode = "agent" if t.get("research") else goal_setting(i["body"], "review", REVIEW_MODES) or review_mode()
 
     def launch(prompt, label, hide=mode == "goldfish"):
         shared_unlink(wt / REVIEW_FILE)
@@ -4205,7 +4245,7 @@ def plural(n, one, many):
 
 def staged_tree(wt):
     """The worktree as git would commit it now: a tree object, to measure what the next agent changes in it."""
-    git_shared(wt, "add", "-A", check=True)
+    stage_all(wt)
     return git_shared(wt, "write-tree", check=True).stdout.strip()
 
 
@@ -4216,7 +4256,7 @@ def changed_lines(wt, tree):
 
 def change_size(wt, tree):
     """(changed_lines, the number of files changed) in the worktree since tree; None when git cannot tell."""
-    git_shared(wt, "add", "-A", check=True)
+    stage_all(wt)
     numstat = git_shared(wt, "diff", "--cached", "--numstat", tree, "--")
     if numstat.returncode:
         return None
@@ -4512,12 +4552,15 @@ def readiness_gate(board_, mode, repos=(), read=True, errors=None):
     reason in its waits_for as a blocker's would be, so it is neither started nor moved to Ready.
     read: the Issue's comments and labels are read (one call) when the card's Goal or the card itself changed since
     the last read (`task`, `task watch`); False for the read-only `task list`, which shows what was last read.
+    A card's own `Readiness:` line (t["readiness_mode"]) is its mode over [runner] readiness (card_readiness).
     Off: nothing is read, and nothing changes. task-hub never moves a card for its readiness."""
-    if mode == "off":
+    if all(card_readiness(t, mode) == "off" for t in board_):
         return
     cards = readiness_cards()
     for t in board_:
         if t["status"] != READY and not (t["status"] == BACKLOG and (t.get("repo") or "").lower() in repos):
+            continue
+        if card_readiness(t, mode) == "off":
             continue
         key = f"{t['goal_hash']} {t.get('updated') or ''}"  # a field set by `task check` elsewhere moves updatedAt
         entry = cards.get(t["id"])
@@ -4532,9 +4575,14 @@ def readiness_gate(board_, mode, repos=(), read=True, errors=None):
                          "hash": i["readiness"].get("hash", "")}
                 note_readiness(t["id"], entry)
         t["readiness"] = readiness_of(t, entry)
-        if mode == "require" and t["readiness"] not in ("GO", "research"):
+        if card_readiness(t, mode) == "require" and t["readiness"] not in ("GO", "research"):
             t["waits_for"] = ", ".join(filter(None, [t["waits_for"], f"readiness: {READINESS_WHY[t['readiness']]} "
                                                                      f"(`task check {t['id']}`)"]))
+
+
+def card_readiness(t, mode):
+    """The card's readiness mode: its Goal's `Readiness:` line, else mode ([runner] readiness)."""
+    return t.get("readiness_mode") or mode
 
 
 def set_readiness(t, verdict):
@@ -4797,7 +4845,7 @@ def cmd_review(a):
     if not re.fullmatch(r"[\w.-]+/[\w.-]+", t.get("repo") or ""):
         fail('the card has no valid "Target repo" (owner/name)')
     try:
-        mode = a["mode"] or review_mode()
+        mode = a["mode"] or t.get("review_mode") or review_mode()
     except RuntimeError as e:
         fail(str(e))
     if mode == "agent" and not a["report_file"]:
@@ -5095,7 +5143,9 @@ def finish(t, report, code, say, auto_review="", blocked_override="", again=Fals
     review_verdict: the run's last automated review for the Review field (set_review; "": none, cleared)."""
     parsed = AgentReport(report, auto_review=auto_review)
     wt = t["worktree"]
-    git_shared(wt, "add", "-A", check=True)
+    twins = stage_all(wt)
+    if twins:
+        say(f"== left out {', '.join(twins)}: each is a file the repo tracks, under its other Unicode form (NFC/NFD)")
     if git_shared(wt, "diff", "--cached", "--quiet").returncode != 0:
         git_shared(wt, "commit", "-q", "-m", f"task {t['id']}: {t['title']}", check=True)
     base = base_ref(t, wt)
@@ -6338,7 +6388,7 @@ def fix_conflicts(t, wt, base, say):
         if not merging():
             return "the conflict fixer ended the merge itself (a commit, an abort or a reset); task-hub makes the " \
                    "merge commit", report, conflicted, False
-        git_shared(wt, "add", "-A", check=True)
+        stage_all(wt)
         left = unmerged(wt) + [f for f in conflicted
                                if re.search(CONFLICT_MARKER, (shared_read(wt / f) or b"").decode(errors="replace"))]
         if left:
@@ -6510,7 +6560,7 @@ def sync(started_here=False):
         started.append({"id": t["id"], "agent": t["agent"],
                         "where": f"herdr tab {t['tab']}" if t["tab"] else
                         f"herdr workspace {t['workspace']}" if t["workspace"] else home(t["log"])})
-        if readiness == "warn" and t.get("readiness") not in ("GO", "research"):  # started anyway: only said
+        if card_readiness(t, readiness) == "warn" and t.get("readiness") not in ("GO", "research"):  # only said
             why = f"started without a GO for its current Goal: {READINESS_WHY[t.get('readiness') or 'unknown']}"
             emit(t, "readiness", reason=why)
             lines.append(f"readiness: task {t['id']} {why} (`task check {t['id']}`)")
@@ -7314,10 +7364,12 @@ def review_findings(board_):
 
 
 def list_lines(board_):
-    """`task list`'s lines; the row of board_[i] is line i + 2. A readiness column only with [runner] readiness on, a
-    review column only when the Project has the Review field (a run's review makes it)."""
+    """`task list`'s lines; the row of board_[i] is line i + 2. A readiness column only with readiness on, in [runner]
+    or a card's Goal, a review column only when the Project has the Review field (a run's review makes it)."""
     counts = {s: sum(t["status"] == s for t in board_) for s in STATUSES if s != DONE}
-    cols = ["id", "title", "status", "repo", "agent", "waits_for", *["readiness"] * (readiness_mode() != "off"),
+    mode = readiness_mode()
+    cols = ["id", "title", "status", "repo", "agent", "waits_for",
+            *["readiness"] * any(card_readiness(t, mode) != "off" for t in board_),
             *["review"] * bool(board(saved_ok=True).get("review"))]
     return ["counts: " + ", ".join(f"{s}={n}" for s, n in counts.items()),
             *(table("tasks", [{**t, "status": shown_status(t)} for t in board_], cols)
