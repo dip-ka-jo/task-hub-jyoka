@@ -79,6 +79,11 @@ limit_resume = on       ; エージェントが利用の上限で止まったら
 ; テストに要る .env などを、実行のたびに worktree にコピーする(コミットはしない)
 you/app = ~/code/app/.env, ~/code/app/voice/.env -> voice/.env
 
+[comments]
+; エージェントと reviewer が、あなたのほかに聞く人(GitHub の名前)。書かなければあなたのコメントだけ
+from =                       ; alice, carol のように書くと、どのリポジトリでも聞く
+you/app.from = bob           ; このリポジトリのカードだけで聞く
+
 [setup]
 ; worker の前に worktree で実行する準備(仮想環境など)。失敗したら Blocked
 you/app = uv venv -q .venv && uv pip install -q -r requirements.txt --python .venv/bin/python
@@ -131,6 +136,7 @@ user = task-agent       ; そのユーザー(これが既定)
 | `readiness`(既定は `warn`) | `warn`: 今の Goal への `task check` の GO がない Ready のカードも始めるが、`readiness` イベントと `task` の出力で知らせる。`require`: GO がなければ始めず(`waits_for` に理由)、オートパイロットも Ready に移さない。どちらも `task list` に `readiness` の列が付く。`--research` のカードは対象外([task-format.md](task-format.md#開始の門-runner-readiness)) | `task check` の NO-GO を見て Goal を直すか、Backlog に戻すか(task-hub はカードを動かさない) |
 | `replanner` | リポジトリから答えられるものは根拠付きで答え(task-hub が根拠を実物と照合)、答えられないものは質問を 1 行にまとめる。コメントするだけで、カードは動かさない | Ready に戻すかどうか |
 | `[env]` | 書いたリポジトリにだけ、ファイルをコピーで渡す | どのリポジトリに秘密情報を渡すか |
+| `[comments]` | 書いた人の PR と Issue のコメントを、あなたのコメントと同じように次の実行に渡す。ほかの人の分は渡さず、レポートに名前とリンクを出す([task-format.md](task-format.md#聞く人を決めるcomments)) | 誰の文をエージェントへの指示にしてよいか |
 | `[setup]` | 実行のたびに、worker の前に準備のコマンドを動かす。失敗や、コミットされてしまうファイルが残ったら Blocked | 何を準備するか |
 | `[sandbox]` | エージェントと、worktree への git を専用の Linux ユーザーで動かし、あなたの HOME(ほかのリポジトリ、鍵、`gh` のログイン)に届かせない([sandbox.md](sandbox.md)) | そのユーザーを用意し、GitHub のトークンをどこまで許すか |
 | `[triggers]` | `task watch` が CI の失敗、割り当てられた Issue、繰り返しの目標のカードを 1 回に 1 枚作る([triggers.md](triggers.md)) | Ready に移すかどうか(`ready` に書いた繰り返しの目標だけは Ready に入る)。`drift_report` に書いた目標は、文書とコードの食い違いを調べる research カードになる |
@@ -300,6 +306,9 @@ task send-back 7 --choice 2 "ただし新規だけ"     # 補足の文を足す
 - どちらも、あなたの `gh` のアカウントで Issue にコメントします。task-hub の印(`<!-- task-hub`)は付けないので、
   次の実行はそれを人のコメントとして受け取り、レポートで 1 つずつ答えます([task-format.md](task-format.md))。
   コメントはすべて Issue に残ります
+- ほかの人が PR に書いた指摘は、`[comments] from` に書いた人の分だけが渡ります。渡さなかった分は、レポートの
+  コメントの `Comments not passed on:` の行に出ます。採るときは、読んでから
+  `task send-back 7 "この指摘を反映: <リンク>"` と書きます([task-format.md](task-format.md#聞く人を決めるcomments))
 - `task send-back` は In review、wait for merge、Blocked のカードを Ready に戻し、その場で始めます(空きがなければ
   `task watch` が空いたときに)。PR は開いたままで、同じブランチで続け、同じ PR を更新します。マージキューに入っている
   PR は、先にキューから出します(マージされないように)
