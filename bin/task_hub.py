@@ -253,8 +253,9 @@ RUN_KEYS = ["repo", "title", "agent", "base", "branch", "started", "pid", "works
 # space-separated (check_balance). over_budget: the measures this run has had an `over budget` event for.
 # limit_until: when the run, stopped at its agent's usage limit, goes on from its stage (an ISO time with its offset;
 # empty once it is on its way again), limit_agent: the agent whose limit it was, limit_waits: how often this run
-# waited for a limit (MAX_LIMIT_WAITS). resume_why: why limit_relaunch started it again, for the next `_run` to tell
-# its agent (read and emptied with resume_stage; empty: interrupted says why). comments_since: where launch began
+# waited for a limit (MAX_LIMIT_WAITS). resume_why: why the run was started again without counting it in resumes
+# (limit_relaunch, or relaunch when its agent never ran), for the next `_run` to tell its log and its agent (read and
+# emptied with resume_stage; empty: a counted resume, interrupted says why). comments_since: where launch began
 # reading the people's comments for this run's prompt, so a start whose `_run` never began (never_ran) passes them on
 # undelivered: files in REPORTS (names, space-separated) with an earlier run's report that never reached the Issue, set
 # aside when this run started; drafts: those with a report of this run, set aside before its agent goes on and writes
@@ -3006,8 +3007,8 @@ def never_ran(t):
 
 
 def relaunch(t, counted=True):
-    """Start a run that stopped unexpectedly again, once, from its stage. The caller holds launch_lock and has
-    checked that the run is not alive, as for launch and launch_fix: then no one else writes its record.
+    """Start a run that stopped unexpectedly again from its stage, once (MAX_RESUMES). The caller holds launch_lock and
+    has checked that the run is not alive, as for launch and launch_fix: then no one else writes its record.
     counted: False for a run whose agent never ran (never_ran), which keeps its one resume."""
     stop_left_agent(t)
     why = t.get("interrupted") or "the run process is gone"
@@ -3015,13 +3016,16 @@ def relaunch(t, counted=True):
         note_resume(t, t["stage"], why)
     else:
         t["interrupted"] = why
-    t.update(resume_stage=t["stage"], resumed_at=now(), pid="")
+    # resume_why: only a counted resume is "once" in the run's log (run_task). Emptied for one: the `_run` of an
+    # earlier uncounted resume may have died before it read it
+    t.update(resume_stage=t["stage"], resume_why="" if counted else "its agent never ran (not counted)",
+             resumed_at=now(), pid="")
     save_run(t)
     emit(t, "resumed", stage=t["stage"], reason=why)
     try:
         start_run(t)
     except BaseException:  # the card is Blocked next (sync): no run is on its way, for alive() to wait two minutes for
-        t.update(resume_stage="", resumed_at="")
+        t.update(resume_stage="", resume_why="", resumed_at="")
         save_run(t)
         raise
 
@@ -5552,7 +5556,7 @@ def run_task(t, say):
     if sandbox_mode() != "off":
         os.chdir(DATA)  # nothing of task-hub's own (gh, herdr) runs in the folder the agent writes
     stage, why = t.get("resume_stage") or "", t.get("resume_why") or t.get("interrupted") or "the run process is gone"
-    waited = bool(t.get("resume_why"))  # limit_relaunch: after a usage limit, no resume of MAX_RESUMES
+    uncounted = bool(t.get("resume_why"))  # after a usage limit, or its agent never ran: no resume of MAX_RESUMES
     if stage:  # read once: whatever starts `_run` again next must say so again
         t["resume_stage"] = t["resume_why"] = ""
         save_run(t)
@@ -5570,7 +5574,7 @@ def run_task(t, say):
     if sandbox_mode() != "off":
         say(f"== sandbox: user {sandbox_user()} (the agent and git run as that user, see docs/sandbox.md)")
     if stage:
-        say(f"== resumed at {stage}: {why}" if waited else f"== resumed at {stage}, once: it was cut short there ({why})")
+        say(f"== resumed at {stage}: {why}" if uncounted else f"== resumed at {stage}, once: it was cut short there ({why})")
     began = time.time()
     record = {"id": t["id"], "title": t["title"], "repo": t["repo"], "agent": t["agent"],
               "reviewer": helper_agent(t, "reviewer"), "started": now(), "reviews": [], "review_scopes": [],
@@ -7217,10 +7221,11 @@ def sync(started_here=False):
                         why = resumable(run_, counted=not never_ran(run_))  # again, now that no one else can start it
                         why = why and f"not resumed: {why}"
                         if not why:
+                            counted = not never_ran(run_)  # read before relaunch, which sets resumed_at
                             try:
-                                relaunch(run_, counted=not never_ran(run_))
-                                lines.append(f"resumed: task {t['id']} at {run_['resume_stage']} "
-                                             f"({run_['interrupted']}), once")
+                                relaunch(run_, counted=counted)
+                                lines.append(f"resumed: task {t['id']} at {run_['resume_stage']} ({run_['interrupted']}), "
+                                             + ("once" if counted else "not counted: its agent never ran"))
                                 continue
                             except (RuntimeError, OSError, ValueError) as e:  # blocked below, as a failed start
                                 why = f"could not resume it: {str(e)[:300]}"

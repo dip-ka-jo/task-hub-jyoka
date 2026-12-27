@@ -139,7 +139,7 @@ classDiagram
 | `branch`、`worktree`、`pid`、`tab`、`workspace`、`log`、`pr`、`stage`、`started` | 手元(`runs/<id>.json`) | 実行の情報 |
 | `agent_pid`、`agent_started`、`head`、`snap`、`review_attempt`、`interrupted` | 手元(`runs/<id>.json`。`task _run` が書き、`launch` が空に戻す) | 今のエージェントのプロセス(グループ)と開始時刻、エージェントを起動する前の HEAD、reviewer か replanner の間の `snapshot`(`<tree> <HEAD>`)、レビューか差し戻しの何回目か(`0` から `[runner] review_retries` まで)、実行かエージェントが最後に止まった理由(`SIGHUP`、`SIGTERM`、`SIGINT`、`the agent was killed (SIGKILL)`、watchdog がエージェントを止めたときの `silent`、`the run process is gone`)。5 章 |
 | `resumes`、`resumed`、`resume_stage`、`resumed_at` | 手元(`runs/<id>.json`。`relaunch` と `task _run` が書き、`launch` が空に戻す) | この実行を再開した回数(`MAX_RESUMES` まで)、再開した段階(空白で区切る)、次の `task _run` が続ける段階(読んだら空にする)、`relaunch` が起動し直した時刻。4.3 |
-| `limit_until`、`limit_agent`、`limit_waits`、`resume_why` | 手元(`runs/<id>.json`。`limit_stop`、`limit_relaunch`、`task _run` が書き、`launch` が空に戻す) | 利用の上限で止まった実行が段階から続ける時刻(エージェントの言った時刻の 2 分後。ISO の時刻とオフセット。続けたら空)、上限に当たったエージェント、この実行が上限を待った回数(`MAX_LIMIT_WAITS` の 3 まで)、`limit_relaunch` が次の `task _run` に伝える再開のわけ(読んだら空にする)。4.3 の「利用の上限」 |
+| `limit_until`、`limit_agent`、`limit_waits`、`resume_why` | 手元(`runs/<id>.json`。`limit_stop`、`limit_relaunch`、`relaunch`、`task _run` が書き、`launch` が空に戻す) | 利用の上限で止まった実行が段階から続ける時刻(エージェントの言った時刻の 2 分後。ISO の時刻とオフセット。続けたら空)、上限に当たったエージェント、この実行が上限を待った回数(`MAX_LIMIT_WAITS` の 3 まで)、数えない再開(`limit_relaunch` と、`relaunch(counted=False)`)が次の `task _run` に伝える再開のわけ(読んだら空にする)。空なら数えた再開。4.3 の「利用の上限」 |
 | `undelivered`、`drafts` | 手元(`runs/<id>.json`。`set_aside_report` が書き、`launch` と `cmd_fix` が空に戻す) | `share/reports/` によけた、Issue に出ていないレポートのファイル名(空白で区切る)。`undelivered` は前の実行のもの、`drafts` はこの実行のエージェントが書き直す前のもの。Issue のコメントが置き場所を書く(`undelivered_line`。`drafts` は、コメントにレポートがないときだけ) |
 | `withheld` | 手元(`runs/<id>.json`。`launch` が毎回書き直す) | エージェントに渡さなかったコメント。`{"名前": ["リンク", ...]}`(消えたアカウントの名前は空)、なければ空。レポートのコメントに `withheld_line` が名前とリンクを出す |
 | `session`、`session_role` | 手元(`runs/<id>.json`。`task _run` が実装エージェントの起動の前に書き、`launch` が空に戻す) | その起動の `{session}`(UUID)と段階(`agent`、`retry`)。再開は同じ段階なら同じ値をコマンドに渡す。4.3 |
@@ -1202,7 +1202,16 @@ GitHub と話す呼び出しは `run(..., timeout=)` で時間を区切ります
   書くので、次の回はボードを読み直します。開始の中の時間切れ(`NetTimeout`)はカードを Blocked にしません。
   Status が動いていても、2 分の猶予(`alive`)のあとは、いつもの止まった実行の扱いになります。ただし `task _run` が
   始まらなかった記録(`never_ran`: 段階が `preparing`、`pid` が空、まだ再開していない)は、エージェントが動いていないので、
-  始め直しても 1 回の再開(`MAX_RESUMES`)に数えません。Status が動かなかったときは次の回にもう一度 `launch` します。
+  始め直しても 1 回の再開(`MAX_RESUMES`)に数えません(`relaunch(counted=False)`)。`relaunch` が `resumed_at` を
+  書くので、数えないのは 1 つの実行で 1 回だけです。また止まれば 1 回の再開と数え、その次は Blocked にします。
+  始め直しに失敗したときも Blocked です。同期の出力と実行のログの文は、数えたかどうかで違います。
+
+  | 再開 | 同期の出力 | 実行のログ |
+  |---|---|---|
+  | 数えた | `resumed: task 1 at agent (<わけ>), once` | `== resumed at agent, once: it was cut short there (<わけ>)` |
+  | 数えない | `resumed: task 1 at preparing (<わけ>), not counted: its agent never ran` | `== resumed at preparing: its agent never ran (not counted)` |
+
+  Status が動かなかったときは次の回にもう一度 `launch` します。
   そのとき人のコメントは、止まった開始が読み始めた所(`comments_since`)から読むので、答えが落ちません
 
 | 時間制限を付けた | 付けない | 理由 |
@@ -1252,7 +1261,7 @@ GitHub と話す呼び出しは `run(..., timeout=)` で時間を区切ります
 | エージェントの異常終了 | レポートがなければ Blocked。途中までの変更は push する |
 | エージェントが黙って止まった(出力も CPU もない) | watchdog が子孫を止め、エージェントは続ける。さらに 10 分黙っていればエージェントのグループを止め、`interrupted: silent` として、同じ `task _run` がその場で 1 回だけ起動し直す。再開のあとも同じなら、レポートがなければ Blocked。`ps` が動かないとき(Windows)は子孫の CPU が分からないので、何も止めない |
 | `task _run` が SIGHUP、SIGTERM を受けた | エージェントが動いていればグループを止め、`interrupted` を書いて終わる。カードは In progress のままで、次の同期が 1 回だけ再開する |
-| `task _run` が落ちた(kill -9、クラッシュ、再起動) | 次の同期が `resumable` を確かめ、通れば `relaunch` で段階から 1 回だけ再開する。カードは In progress のまま |
+| `task _run` が落ちた(kill -9、クラッシュ、再起動) | 次の同期が `resumable` を確かめ、通れば `relaunch` で段階から 1 回だけ再開する。カードは In progress のまま。`task _run` が始まらなかった開始(`never_ran`)の始め直しは、この 1 回に数えない |
 | エージェントだけが外から kill された | 同じ `task _run` がその場で 1 回だけ起動し直す(POSIX) |
 | 再開も止まった(2 回目) | Blocked。理由は `the run stopped unexpectedly again, after resuming once at <段階>`。残ったレポートはコメントに載せる |
 | `resumable` でない(段階、Ctrl-C、worktree がない、HEAD が動いた、`snap` や再開に要るプロンプトがない) | Blocked。理由は `the run stopped unexpectedly; not resumed: <わけ>` |
@@ -1355,7 +1364,8 @@ GitHub と話す呼び出しは `run(..., timeout=)` で時間を区切ります
 31. 返事のない `gh` や、GitHub へつなぐ `git` は `NET_SECONDS` で止まり、子も孫も残らず、`task watch` は 1 行の `error:` を出して次の回に進む。
     時間切れの書き込みはすぐやり直さず、カードを Blocked にも二重に始めもしない(`test_watch_goes_on_when_gh_never_answers`、
     `test_a_write_that_timed_out_is_not_done_twice`)。`task _run` が始まらなかった開始は、再開の回数を使わず
-    (`test_a_start_that_timed_out_after_reaching_github_is_no_resume`)、人のコメントを次の開始に渡す
+    (`test_a_start_that_timed_out_after_reaching_github_is_no_resume`)、そのあとに止まれば 1 回だけ再開して、次は Blocked になり
+    (`test_a_run_that_stops_after_an_uncounted_resume_is_resumed_once_then_blocked`)、人のコメントを次の開始に渡す
     (`test_a_start_that_timed_out_keeps_the_comments_for_the_next_start`)
 32. 作業メモ `.task-notes.md` は、コミット、PR、Issue、通知、reviewer のプロンプトと worktree のどれにも出ない。メモを知らない
     前の版が始めた実行を再開しても同じ(前の版がすでに commit したメモは外さない)。レビューの前後で
