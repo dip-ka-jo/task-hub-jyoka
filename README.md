@@ -128,6 +128,7 @@ reads the whole PR again ([how](docs/task-format.md#差し戻しの後のレビ�
 For a Goldfish review of one card only, write a `Review: goldfish` line in its Goal ([how](docs/task-format.md#review-と-readinessカードごとの-goldfish)).
 A PR that changes only documents gets a light review of the Goal and the diff; `light_review = off` reviews it in full
 ([how](docs/task-format.md#docs-だけの変更の軽い確かめrunner-light_review)).
+Comments on the PR reach the agent only from you and the people you name in `[comments] from` ([how](docs/task-format.md#聞く人を決めるcomments)).
 [docs/setup.md](docs/setup.md) tells you how to prepare the GitHub Project (columns and fields), install the
 skills, and keep `task watch` running.
 
