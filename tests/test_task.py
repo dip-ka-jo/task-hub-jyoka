@@ -6167,10 +6167,13 @@ os.execv(real, [real, *sys.argv[1:]])
         self.task("send-back", tid, "--choice", "1")
         self.assertTrue(self.comments(tid)[before].startswith("Answer: 1. Block it and show an error\n\nQuestion:"))
         self.assertNotIn("(recommended)", self.comments(tid)[before])
+        self.wait(tid)
         self.wait_ended(tid)
         again = self.blocked_with("choices")
         self.assertIn("  from: Blocked\n", self.task("send-back", again, "Just block it."))
         self.assertEqual(self.comments(again)[-1].strip(), "Just block it.")
+        self.wait(again)
+        self.wait_ended(again)  # the rerun still writes under .local: tearDown removes the folder
 
     def test_send_back_choice_refuses_without_writing_anything(self):
         plain = self.blocked_with("blocked")
