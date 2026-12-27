@@ -22,11 +22,13 @@ mod actions;
 mod comment_box;
 mod data;
 mod markdown;
+mod one_line;
 mod report;
 
 use actions::Action;
 use comment_box::CommentBox;
 use data::{decides, opens_decision, Snapshot, NEEDS_USER, STATUSES};
+use one_line::one_line;
 use gpui::{
     actions, div, prelude::*, px, relative, rgb, rgba, uniform_list, App, Application, Bounds, Context, Entity,
     FocusHandle, KeyBinding, Rgba, ScrollStrategy, SharedString, Task, TitlebarOptions, UniformListScrollHandle,
@@ -912,7 +914,7 @@ impl Board {
                     }))
                     .child(div().w(px(40.)).flex_none().text_color(rgb(MUTED)).child(format!("#{}", t.id)))
                     .child(div().w(px(130.)).flex_none().flex().child(badge(t.shown_status(), status_color(&t.status))))
-                    .child(div().flex_1().min_w_0().truncate().child(t.title.clone()))
+                    .child(div().flex_1().min_w_0().overflow_hidden().child(one_line(t.title.clone())))
                     .when(t.running, |d| d.child(badge("● running", 0xa6e3a1)))
             }).collect::<Vec<_>>()
         }))
@@ -956,9 +958,9 @@ impl Board {
                         .child(div().w(px(90.)).flex_none().text_color(rgb(MUTED)).child(e.time.clone()))
                         .child(div().w(px(40.)).flex_none().text_color(rgb(MUTED)).child(format!("#{}", e.id)))
                         .child(div().w(px(120.)).flex_none().flex().child(badge(e.event.clone(), status_color(&e.event))))
-                        .child(div().flex_1().min_w_0().truncate().child(e.title.clone()))
-                        .when(!narrow, |d| d.child(div().w(px(300.)).flex_none().truncate().text_xs().text_color(rgb(MUTED))
-                            .child(e.detail.clone())))
+                        .child(div().flex_1().min_w_0().overflow_hidden().child(one_line(e.title.clone())))
+                        .when(!narrow, |d| d.child(div().w(px(300.)).flex_none().overflow_hidden().text_xs().text_color(rgb(MUTED))
+                            .child(one_line(e.detail.clone()))))
                 }).collect::<Vec<_>>()
             })).flex_1())
     }
@@ -967,7 +969,7 @@ impl Board {
     fn flash_bar(&self) -> Option<gpui::AnyElement> {
         self.flash.as_ref().map(|(_, line)| {
             div().flex_none().w_full().min_w_0().px_4().py_1().bg(tint(GREEN)).border_b_1().border_color(rgb(GREEN))
-                .text_color(rgb(GREEN)).truncate().child(line.clone()).into_any_element()
+                .text_color(rgb(GREEN)).overflow_hidden().child(one_line(line.clone())).into_any_element()
         })
     }
 
@@ -978,8 +980,8 @@ impl Board {
     fn doc(&self, title: &SharedString, url: &str, doc: &Arc<Vec<markdown::Block>>) -> impl IntoElement {
         div().flex_1().min_h_0().flex().flex_col()
             .child(div().px_4().py_2().bg(rgb(PANEL)).border_b_1().border_color(rgb(LINE)).flex().gap_3()
-                .child(div().flex_1().min_w_0().truncate().text_color(rgb(ACCENT)).child(title.clone()))
-                .child(div().flex_none().max_w(relative(0.4)).truncate().text_xs().text_color(rgb(MUTED)).child(url.to_string())))
+                .child(div().flex_1().min_w_0().overflow_hidden().text_color(rgb(ACCENT)).child(one_line(title.clone())))
+                .child(div().flex_none().max_w(relative(0.4)).overflow_hidden().text_xs().text_color(rgb(MUTED)).child(one_line(url.to_string()))))
             .child(div().id("doc").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.doc_scroll)
                 // a reading column: long lines are hard to read, so at most ~760px wide, centered
                 .child(div().w_full().flex().justify_center().py_6()
@@ -1019,8 +1021,8 @@ impl Board {
         let pr_url = pr.clone();
         let header = div().px_4().py_2().bg(rgb(PANEL)).border_b_1().border_color(rgb(LINE)).flex().flex_col().gap_1()
             .child(div().flex().items_center().gap_3()
-                .child(div().text_color(rgb(ACCENT)).font_weight(gpui::FontWeight::SEMIBOLD).truncate()
-                    .child(format!("#{} {}", t.id, t.title)))
+                .child(div().text_color(rgb(ACCENT)).font_weight(gpui::FontWeight::SEMIBOLD).overflow_hidden()
+                    .child(one_line(format!("#{} {}", t.id, t.title))))
                 .child(div().flex_1())
                 .child(div().text_xs().text_color(rgb(MUTED)).flex_none().child(d.note.clone())))
             .child(div().flex().flex_wrap().items_center().gap_2()
@@ -1046,8 +1048,8 @@ impl Board {
                     .child(div().text_color(rgb(TEXT)).child(x.summary()))
                     .when(!x.files.is_empty(), |r| r.child(div().text_color(rgb(MUTED)).child("f: the files")))
                     .on_click(cx.listener(|this, _, _, cx| this.fold(3, cx)))),
-                Diff::Failed(e) => Some(div().id("dv-diff").min_w_0().truncate().text_xs().text_color(rgb(RED))
-                    .child(format!("could not read the PR's changes: {e}"))),
+                Diff::Failed(e) => Some(div().id("dv-diff").min_w_0().overflow_hidden().text_xs().text_color(rgb(RED))
+                    .child(one_line(format!("could not read the PR's changes: {e}")))),
             });
 
         // the scroll column: each child one section (or one checklist item), at most ~820px wide, centered
@@ -1073,7 +1075,7 @@ impl Board {
                 if d.open[3] {
                     col.push(section().pt_2().gap_1().children(x.files.iter().map(|f| {
                         div().w_full().min_w_0().flex().items_center().gap_3()
-                            .child(div().flex_1().min_w_0().truncate().font_family("monospace").child(f.path.clone()))
+                            .child(div().flex_1().min_w_0().overflow_hidden().font_family("monospace").child(one_line(f.path.clone())))
                             .child(div().flex_none().text_color(rgb(GREEN)).child(format!("+{}", f.additions)))
                             .child(div().flex_none().text_color(rgb(RED)).child(format!("\u{2212}{}", f.deletions)))
                     })).into_any_element());
