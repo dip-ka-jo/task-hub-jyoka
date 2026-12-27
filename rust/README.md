@@ -60,7 +60,7 @@ what it waits for and its last event.
 | Line | What it says | Examples |
 |---|---|---|
 | `autopilot` | `on` when the card's Target repo is in `[autopilot] repos` of config.ini (in any case) and its Goal has no `Autopilot: off` line, read as `bin/task` reads it ([docs/autopilot.md](../docs/autopilot.md)). Else `off`, and why | `on（[autopilot] repos にある）`, `off（Goal に Autopilot: off）`, `off（repo が [autopilot] repos に無い）` |
-| `readiness` | The gate's mode: the Goal's `Readiness:` line, else `[runner] readiness`, else `off`. Then the verdict, and what it means for the card | `require・NO-GO（task check で GO が要る）`, `warn・未 check（GO がなくても始まる）`, `対象外（--research のカード）` |
+| `readiness` | The gate's mode: the stricter of the Goal's `Readiness:` line and `[runner] readiness` (a line only tightens the gate, as in `bin/task`), else `off`. Then the verdict, and what it means for the card | `require・NO-GO（task check で GO が要る）`, `warn・未 check（GO がなくても始まる）`, `対象外（--research のカード）` |
 
 - `autopilot` looks only at the repo and the Goal. An `on` card that has left Backlog also waits for you, as
   [docs/autopilot.md](../docs/autopilot.md) says.

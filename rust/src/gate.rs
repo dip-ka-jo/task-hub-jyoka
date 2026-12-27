@@ -27,11 +27,15 @@ fn after_word<'a>(s: &'a str, word: &str) -> Option<&'a str> {
     word.chars().all(|w| chars.next().map(fold) == Some(w)).then(|| chars.as_str())
 }
 
-/// The value of one line of the Goal if it is `<key>: <value>`: bin/task's AUTOPILOT_OFF and GOAL_SETTING.
-/// `^[ \t]*(?:[-*+][ \t]+)?[*_`]*key[*_`]*:[*_`]*[ \t]*[*_`]*(values)[*_`]*\.?[*_`]*[ \t]*$`
-fn line_value(line: &str, key: &str, values: &[&'static str]) -> Option<&'static str> {
+/// The value of one line of the Goal if it is `<key>: <value>`: bin/task's AUTOPILOT_OFF (wide false) and
+/// GOAL_SETTING (wide true: a full-width colon, and a full-width space after the colon, count too).
+/// `^[ \t]*(?:[-*+][ \t]+)?[*_`]*key[*_`]*[:：][*_`]*[ \t\u3000]*[*_`]*(values)[*_`]*\.?[*_`]*[ \t]*$`
+fn line_value(line: &str, key: &str, values: &[&'static str], wide: bool) -> Option<&'static str> {
     let marks = |s: &'_ str| -> usize { s.len() - s.trim_start_matches(['*', '_', '`']).len() };
     let blank = |s: &'_ str| -> usize { s.len() - s.trim_start_matches([' ', '\t']).len() };
+    let gap = |s: &'_ str| -> usize {
+        s.len() - if wide { s.trim_start_matches([' ', '\t', '\u{3000}']) } else { s.trim_start_matches([' ', '\t']) }.len()
+    };
     let mut rest = &line[blank(line)..];
     if let Some(after) = rest.strip_prefix(['-', '*', '+']) {
         if blank(after) > 0 { // `* x` is a list item, `*x*` is emphasis
@@ -39,9 +43,10 @@ fn line_value(line: &str, key: &str, values: &[&'static str]) -> Option<&'static
         }
     }
     rest = after_word(&rest[marks(rest)..], key)?;
-    rest = rest[marks(rest)..].strip_prefix(':')?;
     rest = &rest[marks(rest)..];
-    rest = &rest[blank(rest)..];
+    rest = rest.strip_prefix(':').or_else(|| if wide { rest.strip_prefix('：') } else { None })?;
+    rest = &rest[marks(rest)..];
+    rest = &rest[gap(rest)..];
     rest = &rest[marks(rest)..];
     values.iter().copied().find(|value| {
         after_word(rest, value).is_some_and(|end| {
@@ -53,10 +58,42 @@ fn line_value(line: &str, key: &str, values: &[&'static str]) -> Option<&'static
     })
 }
 
-/// The Goal's first `<key>: <value>` line. Split at \n only, as `^` and `$` do in bin/task: a line that ends in \r
-/// (CRLF) is no such line there, so it is none here either.
+/// The Goal's first `<key>: <value>` line outside fenced code (bin/task's goal_setting and without_fences). Split at
+/// \n only, as `^` and `$` do in bin/task: a line that ends in \r (CRLF) is no such line there, so it is none here
+/// either.
 fn goal_setting(body: &str, key: &str, values: &[&'static str]) -> Option<&'static str> {
-    body.split('\n').find_map(|line| line_value(line, key, values))
+    without_fences(body).into_iter().find_map(|line| line_value(line, key, values, true))
+}
+
+/// The Goal's `Autopilot: off` line: bin/task's AUTOPILOT_OFF, which reads fenced code too (stopping is the safe way).
+fn autopilot_off(body: &str) -> bool {
+    body.split('\n').any(|line| line_value(line, "autopilot", &["off"], false).is_some())
+}
+
+/// A fence line: at most 3 spaces, then 3 or more ` or ~. Its character, its length, and what follows.
+fn fence(line: &str) -> Option<(char, usize, &str)> {
+    let rest = line.trim_start_matches(' ');
+    if line.len() - rest.len() > 3 {
+        return None;
+    }
+    let c = rest.chars().next().filter(|c| *c == '`' || *c == '~')?;
+    let n = rest.len() - rest.trim_start_matches(c).len();
+    (n >= 3).then(|| (c, n, &rest[n..]))
+}
+
+/// The lines of text outside its fenced code blocks, as bin/task's without_fences (CommonMark): a fence closes at a
+/// line of at least as many of its character and nothing else, or at the end of the text.
+fn without_fences(text: &str) -> Vec<&str> {
+    let (mut kept, mut open) = (Vec::new(), None::<(char, usize)>);
+    for line in text.split('\n') {
+        match (open, fence(line)) {
+            (Some((c, n)), Some((d, m, rest))) if d == c && m >= n && rest.trim().is_empty() => open = None,
+            (Some(_), _) => {}
+            (None, Some((c, n, rest))) if !(c == '`' && rest.contains('`')) => open = Some((c, n)),
+            (None, _) => kept.push(line),
+        }
+    }
+    kept
 }
 
 /// FIPS 180-4. By hand because the only use is goal_hash, and task-rs adds no dependency for it.
@@ -140,7 +177,7 @@ impl Gate {
     /// The `autopilot` line: on or off, and why. Only what the Goal asks of the repo and the Goal: a card that has
     /// left Backlog also stays with the human (docs/autopilot.md).
     pub fn autopilot(&self, t: &Task) -> String {
-        if goal_setting(&t.body, "autopilot", &["off"]).is_some() {
+        if autopilot_off(&t.body) {
             "off（Goal に Autopilot: off）".into()
         } else if self.repos.contains(&t.repo.to_lowercase()) {
             "on（[autopilot] repos にある）".into()
@@ -166,11 +203,18 @@ impl Gate {
         })
     }
 
-    /// The `readiness` line: the mode (the Goal's line, else [runner] readiness, else off) and the verdict.
+    /// The `readiness` line: the mode (the stricter of the Goal's line and [runner] readiness, else off: bin/task's
+    /// card_readiness, where a line only tightens the gate) and the verdict.
     pub fn readiness(&self, t: &Task) -> String {
         let Some(verdict) = self.verdict(t) else { return "対象外（--research のカード）".into() };
         let goal = goal_setting(&t.body, "readiness", &READINESS_MODES);
-        let mode = goal.unwrap_or(if self.runner.is_empty() { READINESS_UNSET } else { &self.runner });
+        let runner = if self.runner.is_empty() { READINESS_UNSET } else { self.runner.as_str() };
+        let rank = |m: &str| READINESS_MODES.iter().position(|x| *x == m);
+        let mode = match (goal, rank(runner)) {
+            (Some(g), Some(r)) => READINESS_MODES[rank(g).unwrap_or(0).max(r)],
+            (Some(g), None) => g,
+            (None, _) => runner,
+        };
         let why = match mode {
             "require" | "warn" if verdict == "GO" => "GO があるので始められる",
             "require" => "task check で GO が要る",
@@ -256,14 +300,14 @@ mod tests {
                      "**Autopilot: off.**", "**Autopilot: off**.", "Autopilot:off", "Autopilot:   off",
                      "* *Autopilot: off*", "text\nAutopilot: off\nmore", "autop\u{131}lot: off", "AUTOP\u{130}LOT: OFF",
                      "  AUTOPILOT:OFF\t", "**Autopilot**: **off**.", "\tAUTOPILOT:\t_off_ ", "- `Autopilot: off`."] {
-            assert!(goal_setting(body, "autopilot", &["off"]).is_some(), "{body:?} should be the line");
+            assert!(autopilot_off(body), "{body:?} should be the line");
         }
         for body in ["Autopilot: on", "Autopilot off", "Autopilot : off", "Autopilot: off now", "Autopilot: off..",
                      "Autopilot: off\r\nmore", "x\rAutopilot: off", "-Autopilot: off", "** Autopilot: off",
                      "1. Autopilot: off", "> Autopilot: off", "Autopilot:\u{3000}off", "see Autopilot: off",
                      "Autopilot: off is the line", "Autopilot: off please", "x\r\nAutopilot: off\r\ny",
                      "オートパイロット: off", ""] {
-            assert!(goal_setting(body, "autopilot", &["off"]).is_none(), "{body:?} should not be the line");
+            assert!(!autopilot_off(body), "{body:?} should not be the line");
         }
     }
 
@@ -274,9 +318,19 @@ mod tests {
                               ("readiness: warn", Some("warn")), ("Readiness: off", Some("off")),
                               ("Readiness: maybe", None), ("Readiness: maybe\nReadiness: warn", Some("warn")),
                               ("Readiness: warn\nReadiness: require", Some("warn")), ("Readiness:require", Some("require")),
-                              ("Readiness: required", None), ("Readiness: require\r\n", None), ("", None)] {
+                              ("Readiness: required", None), ("Readiness: require\r\n", None), ("", None),
+                              ("Readiness：require", Some("require")), ("Readiness:\u{3000}warn", Some("warn")),
+                              ("```\nReadiness: off\n```\nReadiness: warn", Some("warn")),
+                              ("```x``` is inline code\nReadiness: require", Some("require")),
+                              ("````md\n```\nReadiness: off\n```\n````\nReadiness: require", Some("require")),
+                              ("~~~\nReadiness: require\n~~~\nok", None), ("```\nnever closed\nReadiness: require", None),
+                              ("    ```\nReadiness: require", Some("require")),
+                              ("- a\n  ```\n  Readiness: off\n  ```\nReadiness: warn", Some("warn"))] {
             assert_eq!(goal_setting(body, "readiness", &READINESS_MODES), value, "{body:?}");
         }
+        // Autopilot: off is read as before: an ASCII colon, and inside fenced code too
+        assert!(autopilot_off("```\nAutopilot: off\n```"));
+        assert!(!autopilot_off("Autopilot：off"));
     }
 
     /// What bin/task's goal_hash says of each: made with Python's hashlib on these very strings.
@@ -312,7 +366,11 @@ mod tests {
         assert_eq!(gate("[runner]\nreadiness = REQUIRE\n", Value::Null).readiness(&card("5", "", plain)),
                    "require・未 check（task check で GO が要る）");
         assert_eq!(gate(warn, Value::Null).readiness(&card("5", "", plain)), "warn・未 check（GO がなくても始まる）");
-        assert_eq!(gate(warn, Value::Null).readiness(&card("5", "", "Readiness: off")), "off・未 check（門を使わない）");
+        // a line only tightens the gate (bin/task's card_readiness)
+        assert_eq!(gate(warn, Value::Null).readiness(&card("5", "", "Readiness: off")), "warn・未 check（GO がなくても始まる）");
+        assert_eq!(gate("[runner]\nreadiness = require\n", Value::Null).readiness(&card("5", "", "Readiness: off")),
+                   "require・未 check（task check で GO が要る）");
+        assert_eq!(gate("", Value::Null).readiness(&card("5", "", "Readiness: off")), "off・未 check（門を使わない）");
         assert_eq!(gate("", Value::Null).readiness(&card("5", "", plain)), "off・未 check（Goal にも [runner] にも指定なし）");
         assert_eq!(gate("[runner]\nreadiness =\n", Value::Null).readiness(&card("5", "", plain)),
                    "off・未 check（Goal にも [runner] にも指定なし）");
