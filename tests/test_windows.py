@@ -327,6 +327,27 @@ class WindowsTest(unittest.TestCase):
         self.assertEqual(len(self.agent_calls()), 2)
         self.assertEqual(len(self.events(tid, "resumed")), 1)
 
+    def test_list_tells_a_watch_that_stopped(self):
+        self.new("ok")
+        self.assertNotIn("watch: ", self.task("list"))
+        self.env["TASK_WATCH_ONCE"] = "1"
+        self.task("watch")
+        self.assertRegex(self.task("list"), r"\nwatch: last check .* \(less than a min ago\)\n$")
+        mark = self.root / ".local/state/task-hub/watch.json"
+        for ago, said in ((290, r"\(4 min ago\)\n$"), (310, r"\(5 min ago\); it may have stopped\nhelp: .*install\.ps1 -Watch.*\n$")):
+            t = time.time() - ago
+            mark.write_text(json.dumps({**json.loads(mark.read_text()), "checked_at": t, "alive_at": t}))
+            self.assertRegex(self.task("list"), said)
+        # gone for more than a week: the person gave it up; still there: it goes on being said
+        old = time.time() - 30 * 86400
+        mark.write_text(json.dumps({"checked_at": old, "alive_at": old, "wait": 0, "pid": 0}))
+        self.assertNotIn("watch: ", self.task("list"))
+        stuck = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "watch"])
+        self.addCleanup(stuck.wait)
+        self.addCleanup(stuck.kill)  # cleanups run last first: kill, then wait
+        mark.write_text(json.dumps({"checked_at": old, "alive_at": old, "wait": 0, "pid": stuck.pid}))
+        self.assertIn("(30 days ago); it may have stopped", self.task("list"))
+
     def test_a_pid_handed_to_another_process_is_not_the_run(self):
         # Windows hands out pids again soon: the watch must not take another process for the run, even one whose
         # command line says `_run 1` somewhere, as an agent's prompt can; nor stop it as what the agent left

@@ -141,7 +141,8 @@ Use any of the three ways, or mix them.
 | **Register from a chat** | Run `/task` in a normal chat. A card appears in Backlog. Move it to Ready when you want the work done |
 | **Terminal only** | Register with `task new`, start with `task start <id>`, and watch with `task list` |
 
-To start Ready cards automatically, keep `task watch` running. It checks every minute.
+To start Ready cards automatically, keep `task watch` running. It checks every minute. `task list` shows its last
+check, and [says when it may have stopped](docs/operations.md#task-watch-が動いているかを見る).
 With `[triggers]` in the config, `task watch` also makes cards on its own: for failing CI, for Issues assigned to
 you, and for recurring goals. They go to Backlog for you to approve ([docs/triggers.md](docs/triggers.md)).
 A recurring goal can be a drift report: an agent with no other context lists where the docs and the code disagree.

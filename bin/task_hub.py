@@ -218,6 +218,11 @@ DIGEST_SENT = STATE / "digest.json"  # the local day `task watch` last sent the 
 UPDATE_EVERY, UPDATE_RETRY, UPDATE_TIMEOUT = 24 * 3600, 3600, 5
 EASY_SETUP_FIRST = (0, 12, 0)  # the first release the easy setup's installers put their clone on (docs/release.md)
 WATCH_LABEL = "com.task-hub.watch"  # the launchd job of docs/setup.md
+# when `task watch` last finished a check and last got on with one (watch_mark), so `task list` can say it stopped
+WATCH_MARK = STATE / "watch.json"
+WATCH_LATE = 300  # seconds without a finished check or a next step in one: it may have stopped
+WATCH_MARK_EVERY = 30  # during a check the mark is written at most this often
+WATCH_FORGET = 7 * 24 * 3600  # a watch whose process is gone is spoken of this long: then the person gave it up
 # Kiro reads these only as copies, never links (docs/kiro-ide.md): `task update` copies them again
 KIRO_COPIES = {"kiro-hook": ("kiro/hooks/task-hub-events.json", ".kiro/hooks/task-hub-events.json"),
                "kiro-workflow": ("kiro/workflows/task-hub-events.workflow.json",
@@ -369,6 +374,7 @@ def kill_call(proc):
 def run(*cmd, cwd=None, check=False, timeout=None):
     """timeout: seconds; past it the call and its children are stopped and it raises RuntimeError. The write it
     was making may have reached the other side all the same: callers read the state again, never repeat it at once."""
+    watch_step_mark(timeout or 0)
     argv = [str(c) for c in cmd]
     if timeout is None:
         r = subprocess.run(argv, cwd=cwd, capture_output=True)
@@ -7703,6 +7709,98 @@ def releases_url(tag):
     return f"https://github.com/{lib_repo()}/releases/tag/{tag}"
 
 
+_watching = {}  # in a `task watch` process, once its checks began: what WATCH_MARK says; empty in every other process
+
+
+def watch_mark(**changes):
+    """Write WATCH_MARK: {pid, started, checked_at, alive_at, wait}, times in UNIX seconds. checked_at: the last finished
+    check, also one GitHub failed in. alive_at: the last sign of the watch, wait: how long the call it then began may take."""
+    _watching.update(changes)
+    write_cache(WATCH_MARK, json.dumps(_watching))
+
+
+def watch_step_mark(wait):
+    """The watch is about to run a command, so the one before it ended: a check may take long (a card per GitHub
+    timeout, a big clone) and still go on. Only the main thread's commands say so."""
+    if not _watching or threading.current_thread() is not threading.main_thread():
+        return
+    if abs(time.time() - _watching["alive_at"]) >= WATCH_MARK_EVERY or wait > WATCH_LATE - 60 or _watching["wait"]:
+        watch_mark(alive_at=time.time(), wait=wait)
+
+
+def forget_watch():
+    """Ctrl-C: the person stopped the watch and knows it, so nobody is told. Not when another watch wrote the mark."""
+    if read_json(WATCH_MARK).get("pid") == os.getpid():
+        with contextlib.suppress(OSError):
+            WATCH_MARK.unlink(missing_ok=True)
+
+
+def watch_runs(pid):
+    """Whether pid is still a `task watch`."""
+    if isinstance(pid, bool) or not isinstance(pid, int) or not 0 < pid < 2 ** 31:
+        return False
+    command = windows_command_line(pid) if WINDOWS else run("ps", "-p", pid, "-o", "command=").stdout
+    return bool(re.search(r"\swatch\s*$", command))
+
+
+def ago(seconds):
+    if seconds < 60:
+        return "less than a min ago"
+    for size, unit in ((24 * 3600, "day"), (3600, "hour")):
+        if seconds >= size:
+            n = int(seconds // size)
+            return f"{n} {unit}{'s' * (n > 1)} ago"
+    return f"{int(seconds // 60)} min ago"
+
+
+def watch_lines():
+    """When `task watch` last checked the board, in one line, and when it seems to have stopped the next step in another.
+    Nothing where it never ran, after Ctrl-C, or when WATCH_MARK cannot be made sense of. The Kiro extension reads the
+    line (kiro/board-extension/src/board.ts); neither may begin with two spaces, as a card's row does."""
+    mark, t = read_json(WATCH_MARK), time.time()
+
+    def at(key):  # a minute ahead: the clock was just set
+        v = mark.get(key)
+        return v if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 < v <= t + 60 else None
+
+    checked, started = at("checked_at"), at("started")
+    seen = checked or started
+    if not seen or (mark.get("checked_at") is not None and not checked):
+        return []
+    wait = mark.get("wait")
+    wait = wait if isinstance(wait, (int, float)) and 0 <= wait <= 3600 else 0
+    silent = t - max(seen, at("alive_at") or 0)
+    late = silent > max(WATCH_LATE, wait + 60)
+    if late and silent > WATCH_FORGET and not watch_runs(mark.get("pid")):
+        return []
+    when = datetime.datetime.fromtimestamp(seen)
+    when = when.strftime("%H:%M" if when.date() == datetime.date.today() else "%Y-%m-%d %H:%M")
+    line = f"watch: last check {when} ({ago(t - seen)})" if checked else \
+        f"watch: started {when} ({ago(t - seen)}), no check finished yet"
+    if not late:
+        return [line + ("; the next one is still going on" if checked and t - checked > WATCH_LATE else "")]
+    if WINDOWS:
+        restart = "run windows\\install.ps1 -Watch, or `task watch` again where you ran it"
+    elif sys.platform == "darwin" and (Path.home() / f"Library/LaunchAgents/{WATCH_LABEL}.plist").exists():
+        restart = f"restart it with `launchctl kickstart -k gui/{os.getuid()}/{WATCH_LABEL}`"
+    else:
+        restart = "stop it (Ctrl-C) if it is still open, and run `task watch` again"
+    return [f"{line}; it may have stopped",
+            f"help: {restart}; if you stopped it on purpose, delete {home(WATCH_MARK)}"]
+
+
+@contextlib.contextmanager
+def watch_lines_on_error():
+    """GitHub cannot be read: whether the watch still goes round is worth knowing then too, before the error."""
+    try:
+        yield
+    except RuntimeError:
+        lines = watch_lines()
+        if lines:
+            out(*lines)
+        raise
+
+
 def restart_watch():
     """Restart the `task watch` launchd keeps running, so it runs the new code. Runs in progress keep theirs."""
     if WINDOWS:  # no launchd: the watch is windows/install.ps1 -Watch's scheduled task (or Startup shortcut)
@@ -7993,7 +8091,8 @@ def note_install_copy(key, dest):
 # ---------- commands ----------
 
 def cmd_home(_):
-    lines, board_ = sync(started_here=True)
+    with watch_lines_on_error():
+        lines, board_ = sync(started_here=True)
     counts = {s: sum(t["status"] == s for t in board_) for s in STATUSES if s != DONE}  # Done is not fetched
     active = board_
     out(f"bin: {home(BIN)}",
@@ -8001,7 +8100,8 @@ def cmd_home(_):
         f"board: {board()['url']}",
         "counts: " + ", ".join(f"{s}={n}" for s, n in counts.items()), *lines)
     active = [{**t, "status": shown_status(t)} if t.get("limit_until") else t for t in active]  # when it goes on
-    out(*table("tasks", active, ["id", "title", "status", "agent", "waits_for"]) if active else ["tasks: 0 open tasks"])
+    out(*(table("tasks", active, ["id", "title", "status", "agent", "waits_for"]) if active else ["tasks: 0 open tasks"]),
+        *watch_lines())
     needs_you = StatusLifecycle.needs_user_count(counts)
     out("help[3]:",
         f"  {needs_you} task(s) need you (Backlog to approve, In review, Blocked)",
@@ -8020,9 +8120,10 @@ def cmd_list(a):
     if a["watch"]:
         return list_watch(max_age)
     check = UpdateCheck()  # asks origin while GitHub is read
-    lines = list_lines(listed(tasks(max_age=max_age)))
+    with watch_lines_on_error():
+        lines = list_lines(listed(tasks(max_age=max_age)))
     newest = check.newer()
-    out(*lines, *([update_line(newest)] if newest else []))
+    out(*lines, *watch_lines(), *([update_line(newest)] if newest else []))
 
 
 def listed(board_):
@@ -8087,6 +8188,7 @@ def list_watch(max_age):
                 last = {t["id"]: shown_status(t) for t in board_}
             except RuntimeError as e:  # a GitHub hiccup must not end the watch
                 lines = [f"error: {e}"]
+            lines += watch_lines()
             if terminal:
                 out(f"{CLEAR_SCREEN}== {local_now()} (every {WATCH_SECONDS}s, read only; Ctrl-C to stop)", *lines)
             else:
@@ -8192,16 +8294,30 @@ def events_next(a, wanted):
 
 
 def cmd_watch(_):
+    try:
+        watch_loop()
+    except KeyboardInterrupt:
+        forget_watch()
+        raise
+
+
+def watch_loop():
     board(), parallel(), autopilot_config(), digest_at()  # fail fast on a bad config
     try:
         trigger_config()
     except ValueError as e:
         fail(str(e), f"fix [triggers] in {home(CONFIG)} (see docs/triggers.md)")
     out(f"watch: checking {board()['url']} every {WATCH_SECONDS}s (Ctrl-C to stop)")
+    if watch_lines():  # the last check stays: a watch that dies before its first check, again and again, must not look alive
+        mark = {k: v for k, v in read_json(WATCH_MARK).items() if k in ("started", "checked_at")}
+    else:
+        mark = {"started": time.time()}
+        write_cache(WATCH_MARK, json.dumps({**mark, "pid": os.getpid()}))
     try:  # afterwards, each card that gets Done checks again
         out(*archive_lines(archive_overflow()))
     except RuntimeError as e:
         out(f"error: archiving old Done cards: {e}")
+    _watching.update({**mark, "pid": os.getpid(), "alive_at": 0, "wait": 0})
     while True:
         config.cache_clear()  # pick up edits between checks, while each check uses one configuration
         check = UpdateCheck()
@@ -8227,11 +8343,13 @@ def cmd_watch(_):
             traceback.print_exc()
         if lines:
             out(f"== {now()}", *lines)
+        watch_mark(checked_at=time.time(), alive_at=time.time(), wait=0)
         if os.environ.get("TASK_WATCH_ONCE"):  # tests
             return
         try:
             time.sleep(WATCH_SECONDS)
         except KeyboardInterrupt:
+            forget_watch()
             return
 
 

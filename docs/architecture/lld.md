@@ -228,8 +228,8 @@ flowchart LR
 | コマンド | 主な関数 | GitHub | 手元に書くもの |
 |---|---|---|---|
 | `task` | `sync(started_here=True)`、`cmd_home` | ボードを読む、開始、片付け | runs、events、asked |
-| `task watch` | `archive_overflow`、ループで `sync`、`check_triggers`、`daily_digest` | 同上 + 開始時のアーカイブの確認 + トリガー(4.7 節) | 同上 + triggers、digest |
-| `task list [--max-age]` | `shared_items`、`tasks`、`listed`(`readiness_gate(read=False)`)、`list_lines` | キャッシュが古いときだけ読む | board-cache |
+| `task watch` | `archive_overflow`、ループで `sync`、`check_triggers`、`daily_digest`、`watch_mark` | 同上 + 開始時のアーカイブの確認 + トリガー(4.7 節) | 同上 + triggers、digest、watch.json |
+| `task list [--max-age]` | `shared_items`、`tasks`、`listed`(`readiness_gate(read=False)`)、`list_lines`、`watch_lines` | キャッシュが古いときだけ読む | board-cache |
 | `task check <id> [--no-write] [--ref]` | `get`、`issue`、`ensure_clone`、`readiness_check`(`goldfish`、`at_once`)、`ReadinessResult`、`comment`、`set_readiness`、`note_readiness`(4.10) | 読む、Issue にコメント、Readiness 欄(なければ `project field-create`)。`--no-write` は読むだけ | worktrees(`<id>-check-<役>`。終われば消す)、logs(`<id>-check.log`)、checks、readiness、events |
 | `task review <id> --no-write --ref <commit> [--base] [--mode] [--report-file] [--goal-file] [--instructions-file] [--sent-file] [--setup]` | `get`、`issue`、`ensure_clone`、`trial_setup`(`--setup`。`copy_env_files`、`setup_command`)、`review_by`(`build_review_prompt`、`review_result`、goldfish なら `combine_reviews`)、`snapshot`、`restore` | 読むだけ | worktrees(`<id>-review-trial`。終われば消す)、logs(`<id>-review-trial.log`)、review-trials |
 | `task start <id>` | `get`、`set_status(Ready)`、`sync` | 読む、Status | runs、events |
@@ -888,6 +888,7 @@ sequenceDiagram
 | `state/update.json` | `UpdateCheck`、`review_default_notice` | `task list`、`task watch`、`sync` | 新しい版。`review_default_noted`: 既定の自動レビューを知らせた時刻(`reviewer` を省略した設定で、最初にカードを始めた `sync` が 1 回だけ `note:` の行を出す) |
 | `state/triggers.json` | `check_triggers`(`task watch` だけ) | `check_triggers` | `{checked_at, seen: {キー: {at, issue}}, default_branch: {repo: [名前, UNIX 時刻]}}` |
 | `state/digest.json` | `daily_digest`(送る前に書く) | `daily_digest` | `{sent: このマシンの日付, time}` |
+| `state/watch.json` | `task watch` だけ(`watch_mark`: 確認の終わりに毎回、確認の途中は `run()` が 30 秒に 1 回まで)。`forget_watch`(Ctrl-C)とアンインストーラが消す | `watch_lines`(`task list`、`task`) | `{pid, started, checked_at, alive_at, wait}`。時刻は UNIX 秒。`checked_at` は最後に終わった確認(GitHub のエラーで終わったものも)、`alive_at` は最後に進んだ時刻、`wait` はそのとき始めた呼び出しの時間制限(なければ 0)。task-rs は読まない |
 | `state/intake.json` | `cmd_intake`(文を 1 つ扱う前に) | `cmd_intake`(つなぎ直すとき、起動したとき) | `{since}`。最後に扱った ntfy の文の id(ntfy の `since=` に渡す) |
 | `state/action.key` | `action_key`(初めて要るとき。0600。一時ファイルから `os.link` で置くので、2 つのプロセスが同時に作っても 1 つ) | `action_token`(`task _run` の通知、`task intake`) | 64 文字の 16 進。ボタンのトークンの HMAC-SHA256 の鍵。どこにも送らない |
 | `state/intake-actions.json` | `action_message`(ボタンを実行したあと) | `action_message` | `{used: {トークン: 時刻}}`。実行したトークン(新しい順に `ACTIONS_USED_MAX` 個) |
@@ -1185,10 +1186,27 @@ GitHub と話す呼び出しは `run(..., timeout=)` で時間を区切ります
 | | `[setup]`、エージェント、reviewer、replanner、Goldfish、`[balance]`(60 秒の制限が別にある) | 長くかかってよい。固まりは Watchdog が見る |
 | | `task update` の `ls-remote`、`fetch`、`gh release download` | 時間制限が別にある |
 
+### `task watch` が止まったことに気づく(`watch_lines`)
+
+時間制限のない所で固まると、`task watch` は生きたまま止まり、自分では知らせられません。そこで、読む側の `task list` と `task` が
+`watch.json` を見て判定します。ファイルを読むだけで、GitHub は呼びません。
+
+- `checked_at` と `alive_at` の新しい方から `WATCH_LATE`(300 秒)を超えたら異常です。`wait` がそれより長ければ(`git clone` の
+  600 秒)、`wait` + 60 秒まで待ちます
+- `alive_at` があるのは、1 回の確認が正当に 5 分を超えることがあるためです(時間切れ 120 秒 × カードの数、clone)。しきい値を
+  延ばすと、本当に止まったことに 10 分以内に気づけません。`run()` が次のコマンドを始めるたびに、前のコマンドが終わったと分かります
+- `task watch` を始めたときは、前の `checked_at` を残します。最初の確認の前に落ちるのを繰り返しても、動いているように見せないためです
+- 異常が `WATCH_FORGET`(7 日)続き、`pid` が `task watch` でなくなっていれば、何も出しません。プロセスが残っていれば(固まっている)
+  出し続けます
+- ない、壊れた、1 分より先の未来の時刻のファイルは、ないものとして扱います
+- 足した行は、空白 2 つで始めません(カードの行は空白 2 つで始まる)。mod の `parseList`、Rex のプラグイン、古い Kiro の拡張は
+  読み飛ばします。新しい Kiro の拡張は、この行から `watchStopped` を作るだけで、判定はしません(`toBoard`、`statusBar`)
+
 ## 8. 失敗の扱い
 
 | 失敗 | 扱い |
 |---|---|
+| `task watch` が固まった、落ちたまま | `task list`、`task`、Kiro のステータスバーが、5 分を超えたら知らせる(`watch_lines`)。自動では動かし直さない |
 | GitHub の失敗(同期の中) | その回の `github_errors` に出し、次の回にまた試す。watch は止めない |
 | GitHub の呼び出しが `NET_SECONDS` 返事をしない | 子を止めて `NetTimeout`(`RuntimeError`)にする。同期の中なら上の行と同じ。開始の中ならカードを Blocked にしない。書き込みはすぐやり直さない(上の「時間制限」) |
 | GitHub の失敗(実行の終わり) | レポートを worktree に残し、次の同期が止まった実行として Blocked にする(段階が空なので再開しない) |
@@ -1323,6 +1341,10 @@ GitHub と話す呼び出しは `run(..., timeout=)` で時間を区切ります
     (`test_a_report_with_headings_of_its_own_loses_nothing`、`test_a_report_too_long_for_a_comment_is_cut_and_kept_whole_here`、
     `test_report_sections_and_fences`、`test_the_report_before_a_retry_that_crashes_is_kept_and_the_issue_says_where`、
     `test_a_report_left_by_a_usage_limit_is_kept_when_the_card_is_started_by_hand_or_done`)
+35. `task watch` が 5 分を超えて進まなければ、`task list` と Kiro のステータスバーに出る。進んでいる長い確認、GitHub のエラーが続くだけの
+    ときは出ない。`task watch` を動かしていない人と、読めない `watch.json` では、`task list` の出力は足す前と同じ
+    (`test_list_tells_a_watch_stuck_in_a_check_after_five_minutes`、`test_a_long_check_that_goes_on_is_not_a_stopped_watch`、
+    `test_a_watch_github_fails_goes_round_and_list_says_so_with_the_error`、`test_list_is_unchanged_by_a_watch_mark_it_cannot_read`)
 
 ## 10. テストの仕組み
 

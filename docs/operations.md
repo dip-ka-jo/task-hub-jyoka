@@ -67,6 +67,32 @@ task list --watch
 - パイプやファイルに流すと、ANSI の色や画面の消去を使わず、`== <時刻>` の行と `task list` と同じ行を毎回追記します
 - GitHub のエラーでは止まりません。`error:` の行を出して、次の回にまた読みます。止めるときは Ctrl-C です
 
+### `task watch` が動いているかを見る
+
+`task watch` を動かしていると、`task list` と `task` に、最後の確認の時刻が 1 行で出ます。
+
+```
+watch: last check 14:32 (2 min ago)
+```
+
+5 分を超えて進んでいないと、次の 2 行に変わります。Kiro のステータスバーにも「見張りが止まっているかもしれません」と出ます。
+
+```
+watch: last check 2026-12-21 22:49 (3 days ago); it may have stopped
+help: restart it with `launchctl kickstart -k gui/501/com.task-hub.watch`; if you stopped it on purpose, delete ~/.local/state/task-hub/watch.json
+```
+
+- **すること**: `help:` の行のとおりに動かし直します。自動では動かし直しません。次の確認が終わると、表示は元に戻ります
+- **GitHub のエラーとの見分け方**: GitHub を読めなくても、`task watch` が回っていれば時刻は新しくなります。`task list` 自身が
+  読めないときも、`error:` の前に `watch:` の行が出ます。時刻が新しければ GitHub の側、古ければ `task watch` の側の問題です
+- **長い確認**: 大きな clone や GitHub の時間切れが続くと、1 回の確認が 5 分を超えることがあります。中の処理が進んでいる間は
+  異常にせず、`; the next one is still going on` と付けます。clone は最長 10 分かかるので、その間は 11 分まで待ちます
+- **スリープ**: スリープから戻った直後は異常と出ることがあります。1 分ほどで次の確認が終わると消えます
+- **やめたとき**: Ctrl-C で止めるか、アンインストールすると、何も出なくなります。ほかの止め方(`launchctl bootout`、
+  ペインを閉じる)は、事故で止まったときと区別できないので、異常と出ます。`help:` の行のファイルを消せば、すぐに出なくなります。
+  消さなくても、プロセスがなければ 7 日で出なくなります
+- `task watch` を動かしたことがなければ、何も出ません
+
 ### ボードの読み取りを共有する(`--max-age`)
 
 Claude Code の mod と Kiro の拡張は、窓ごとに 1 分おきに `task list` を実行します。窓が増えても GitHub への
@@ -759,6 +785,7 @@ OpenAI には API キーで残高を読む公式の API が見当たりません
 | 実行ごとの記録(`task stats` が集計) | `~/.local/state/task-hub/metrics.jsonl` |
 | トリガーが作ったものの記録([triggers.md](triggers.md)) | `~/.local/state/task-hub/triggers.json` |
 | 毎日のまとめを送った日 | `~/.local/state/task-hub/digest.json` |
+| `task watch` の最後の確認の時刻 | `~/.local/state/task-hub/watch.json` |
 | 直近に読んだボード(`task list` が共有) | `~/.local/state/task-hub/board-cache.json`、`board-meta.json` |
 | リポジトリのクローン | `~/.local/share/task-hub/repos/<owner>/<name>` |
 | worktree | `~/.local/share/task-hub/worktrees/<番号>` |

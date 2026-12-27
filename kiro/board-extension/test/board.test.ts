@@ -133,6 +133,36 @@ test('ステータスバーは 0 でない数だけ。Blocked が 1 件以上な
   assert.equal(none.warning, false)
 })
 
+const STOPPED = 'watch: last check 2026-12-21 22:49 (3 days ago); it may have stopped\nhelp: run `task watch` again\n'
+
+test('見張り(task watch)が止まっているかもしれないときだけ、ステータスバーの先頭に最後の確認の時刻が出る', () => {
+  const bar = statusBar(toBoard(ok(LIST + STOPPED), '11:00'))
+  assert.equal(bar.text, '$(warning) 見張りが止まっているかもしれません (最後の確認 2026-12-21 22:49) · task: 実行中2 レビュー待ち1 止まり1')
+  assert.equal(bar.warning, true)
+  assert.deepEqual(statusBar(toBoard(ok((LIST + STOPPED).replaceAll('\n', '\r\n')), '11:00')).warning, true) // Windows
+  const never = 'watch: started 22:49 (7 min ago), no check finished yet; it may have stopped\n'
+  assert.match(statusBar(toBoard(ok(LIST + never), '11:00')).text, /かもしれません \(22:49 に開始、まだ確認なし\)/)
+  // checking, in a long check, a `task` without the line, and a card whose title says it: as before
+  const title = LIST.replace('すぐ始められるカード', 'watch: last check 14:32 (9 min ago); it may have stopped')
+  for (const text of [LIST, LIST + 'watch: last check 14:32 (2 min ago)\n', title,
+    LIST + 'watch: last check 14:32 (9 min ago); the next one is still going on\n']) {
+    assert.deepEqual(statusBar(toBoard(ok(text), '11:00')), statusBar(board))
+  }
+})
+
+test('見張りの行は、カードの一覧と件数を変えない', () => {
+  const b = toBoard(ok(LIST + STOPPED), '11:00')
+  assert.deepEqual([b.cards, b.counts], [board.cards, board.counts])
+  assert.deepEqual(tree(b), bare())
+})
+
+test('GitHub を読めず、見張りも止まっているかもしれないとき、両方出る', () => {
+  const stdout = STOPPED + 'error: API rate limit exceeded\nhelp: wait\n'
+  const bar = statusBar(toBoard({ exitCode: 1, stdout, stderr: '' }, '11:00'))
+  assert.equal(bar.text, '$(warning) 見張りが止まっているかもしれません (最後の確認 2026-12-21 22:49) · '
+    + 'task: 読めない (API rate limit exceeded)')
+})
+
 test('カードがないときと、読み込む前', () => {
   assert.deepEqual(tree(toBoard(ok('counts: Backlog=0\ntasks: 0 open tasks\n'), '11:00')).map(r => r.label),
     ['開いているカードはありません。'])
