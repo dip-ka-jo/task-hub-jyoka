@@ -37,7 +37,7 @@ from pathlib import Path
 
 BIN = Path(__file__).resolve().parent.parent / "bin" / "task"
 TASK_HUB = BIN.parent / "task_hub.py"  # the code bin/task starts: the tests load it as a module
-SCOPE = BIN.parent.parent / "tests" / "ci" / "scope.py"  # what CI runs for a change (all the tests or a part)
+SCOPE = BIN.parent.parent / "tests" / "ci" / "scope.py"  # what CI runs for a change (docs only or not)
 DURABLE = BIN.parent.parent / "durable"  # B's runner (durable/README.md)
 PI_GROUPS = BIN.parent.parent / "pi" / "task-groups.ts"  # pi's bash through worker/group-shell (-e in the built-in pi)
 GROUP_SHELL = BIN.parent.parent / "worker" / "group-shell"  # what pi's and Claude Code's tool commands run in
@@ -8394,7 +8394,7 @@ os.execv(real, [real, *sys.argv[1:]])
 
     def test_the_rerun_goes_on_without_names_when_the_log_cannot_be_read(self):
         rerun, db = self.rerun_tests_with("x\n", gh_old=True)  # no flag known and a log with no test
-        self.assertEqual(rerun["tests"], [])
+        self.assertNotIn("tests", rerun)  # emit() leaves out empty fields
         self.assertEqual(len(db["reruns"]), 1)
 
     def test_a_check_that_fails_again_on_the_same_commit_blocks_with_the_second_run(self):
@@ -8607,7 +8607,7 @@ os.execv(real, [real, *sys.argv[1:]])
                         str(clone)], check=True, capture_output=True)
         scope = subprocess.run([sys.executable, str(SCOPE), "origin/main"], cwd=clone, capture_output=True, text=True,
                                env={**os.environ, "GITHUB_OUTPUT": ""}, check=True)
-        self.assertEqual(scope.stdout, "scope=docs  # 2 file(s) changed, all docs: only the docs tests\n")
+        self.assertEqual(scope.stdout, "docs_only=true  # 2 file(s) changed, all docs: only the docs tests\n")
         url = self.pr(tid)["url"]
         db = self.gh()
         db["checks"] = {url: [{"name": name, "bucket": "pending", "required": True,
@@ -9908,7 +9908,7 @@ os.execv(real, [real, *sys.argv[1:]])
         help_ = self.task("help")
         commands = sorted(set(re.findall(r"^  task (\w+)", help_, re.M)))
         self.assertIn("list", commands)
-        for name, heading in (("README.ja.md", "## コマンド"), ("README.md", "## Commands")):
+        for name, heading in (("README.md", "## Commands"), ("README.ja.md", "## コマンド")):
             with self.subTest(name):
                 readme = (BIN.parent.parent / name).read_text()
                 table = readme.split(heading, 1)[1].split("\n## ", 1)[0]
@@ -10758,7 +10758,7 @@ class ArchitectureBriefTest(unittest.TestCase):
         self.assertTrue((self.ROOT / "skills/chief" / "../../docs/architecture-brief.md").resolve().is_file())
 
     def test_both_readmes_link_the_brief(self):
-        for name in ("README.ja.md", "README.md"):
+        for name in ("README.md", "README.ja.md"):
             with self.subTest(name):
                 self.assertIn("(docs/architecture-brief.md)", (self.ROOT / name).read_text())
 
