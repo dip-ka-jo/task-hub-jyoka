@@ -1149,8 +1149,16 @@ def without_fences(text):
 
 def goal_setting(body, key, values):
     """The value of the Goal's `<key>: <value>` line for one of values, lowercased; "" when it has none. A value not
-    in values counts as no line: the card follows [runner], as it did before the line was written."""
-    found = re.search(GOAL_SETTING.format(key=key, values="|".join(values)), without_fences(body or ""))
+    in values counts as no line: the card follows [runner], as it did before the line was written. The line matches
+    within one line, so a body without it has none outside its code blocks either: most bodies skip the regex and
+    without_fences, which `task list` would otherwise run twice for every card (docs/benchmark.md)."""
+    pattern = GOAL_SETTING.format(key=key, values="|".join(values))
+    body = body or ""
+    # the regex ignores case as re does, which also matches these 4 letters to ASCII ones that lower() keeps apart
+    absent = key not in body.lower() and not any(c in body for c in "\u0130\u0131\u017f\u212a")
+    if absent or not re.search(pattern, body):
+        return ""
+    found = re.search(pattern, without_fences(body))
     return found.group(1).lower() if found else ""
 
 
