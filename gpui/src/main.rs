@@ -43,7 +43,7 @@ use std::time::Duration;
 // ---------- 1. actions: what the user can do, independent of which key does it ----------
 
 actions!(task_gpui, [SelectNext, SelectPrev, PageDown, PageUp, Top, Bottom, OpenIssue, OpenLog, OpenBrowser, Back, Reload, Quit, CloseWindow,
-    ToggleIssue, NextItem, PrevItem, ToggleTick, FoldDetails, FoldRoute, FoldComments, FoldFiles,
+    ToggleIssue, NextItem, PrevItem, ToggleTick, FoldDetails, FoldRoute, FoldComments, FilterOrFiles,
     EditComment, LeaveBox, Approve, SendBack, Note, Confirm]);
 
 const CONTEXT: &str = "Board";
@@ -74,7 +74,7 @@ fn keymap() -> Vec<KeyBinding> {
         KeyBinding::new("d", FoldDetails, c),
         KeyBinding::new("shift-l", FoldRoute, c),
         KeyBinding::new("c", FoldComments, c),
-        KeyBinding::new("f", FoldFiles, c),
+        KeyBinding::new("f", FilterOrFiles, c), // the board: only the selected card's events; the decision view: its files
         KeyBinding::new("q", Quit, c),
         // the decision view's actions; Approve, Approve (Ready) and Send back ask first (y or Enter). a is the
         // approval the card asks for: Approve (Ready) on a Backlog card, Approve on the rest
@@ -134,6 +134,15 @@ fn tint(color: u32) -> Rgba {
 
 fn badge(label: impl Into<SharedString>, color: u32) -> impl IntoElement {
     div().px_2().rounded_md().bg(tint(color)).text_color(rgb(color)).text_xs().whitespace_nowrap().child(label.into())
+}
+
+/// A tooltip: one short line. gpui wants a view for it, so it is an Entity of its own.
+struct Tip(SharedString);
+
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().px_2().py_1().rounded_md().bg(rgb(LINE)).text_color(rgb(TEXT)).text_xs().child(self.0.clone())
+    }
 }
 
 // ---------- 2. the state: one Entity ----------
@@ -308,6 +317,8 @@ fn card_key(t: &data::Task) -> String {
 struct Board {
     snap: Snapshot,
     selected: usize,
+    /// EVENTS lists only the selected card's events (f).
+    filter_events: bool,
     mode: Mode,
     focus: FocusHandle,
     list_scroll: UniformListScrollHandle,
@@ -331,6 +342,7 @@ impl Board {
         Board {
             snap: data::load(), // the first frame shows data, not a spinner
             selected: 0,
+            filter_events: false,
             mode: Mode::Board,
             focus: cx.focus_handle(),
             list_scroll: UniformListScrollHandle::new(),
@@ -678,7 +690,22 @@ impl Board {
     fn fold_details(&mut self, _: &FoldDetails, _: &mut Window, cx: &mut Context<Self>) { self.fold(0, cx) }
     fn fold_route(&mut self, _: &FoldRoute, _: &mut Window, cx: &mut Context<Self>) { self.fold(1, cx) }
     fn fold_comments(&mut self, _: &FoldComments, _: &mut Window, cx: &mut Context<Self>) { self.fold(2, cx) }
-    fn fold_files(&mut self, _: &FoldFiles, _: &mut Window, cx: &mut Context<Self>) { self.fold(3, cx) }
+
+    /// f on the board: EVENTS lists only the selected card's events, or all of them again. In the decision view: the
+    /// PR's changed files.
+    fn filter_or_files(&mut self, _: &FilterOrFiles, _: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.mode, Mode::Board) {
+            self.filter_events = !self.filter_events;
+            cx.notify();
+        } else {
+            self.fold(3, cx);
+        }
+    }
+
+    /// The card whose events alone are listed: the selected one, so the filter follows the selection. None: all.
+    fn events_of(&self) -> Option<&str> {
+        self.task().filter(|_| self.filter_events).map(|t| t.id.as_str())
+    }
 
     fn open_log(&mut self, _: &OpenLog, _: &mut Window, cx: &mut Context<Self>) {
         let Some(t) = self.task().cloned() else { return };
@@ -959,20 +986,33 @@ impl Board {
     }
 
     fn events(&self, narrow: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        div().h(px(180.)).flex_none().flex().flex_col().border_t_1().border_color(rgb(LINE)).bg(rgb(PANEL))
-            .child(div().px_4().py_1().text_xs().text_color(rgb(MUTED)).child("EVENTS"))
-            .child(uniform_list("events", self.snap.events.len(), cx.processor(move |this, range: std::ops::Range<usize>, _, _| {
+        let only = self.events_of();
+        let shown = data::shown_events(&self.snap.events, only);
+        // an id per filter: gpui keeps a list's scroll offset under its id, so another card's events start at the top
+        let id = SharedString::from(format!("events-{}", only.unwrap_or("all")));
+        let list = if shown.is_empty() {
+            div().px_4().text_color(rgb(MUTED)).child(data::no_events(only)).into_any_element()
+        } else {
+            uniform_list(id, shown.len(), cx.processor(move |this, range: std::ops::Range<usize>, _, _| {
+                let now = data::now();
                 range.map(|ix| {
-                    let e = &this.snap.events[ix];
+                    let e = &this.snap.events[shown[ix]];
+                    let exact = SharedString::from(data::event_time(&e.time));
                     div().id(ix).w_full().h(px(24.)).px_4().flex().items_center().gap_3().text_sm()
-                        .child(div().w(px(90.)).flex_none().text_color(rgb(MUTED)).child(e.time.clone()))
+                        .child(div().id("time").w(px(70.)).flex_none().overflow_hidden().whitespace_nowrap().text_color(rgb(MUTED))
+                            .child(data::event_age(&e.time, now))
+                            .tooltip(move |_, cx| cx.new(|_| Tip(exact.clone())).into()))
                         .child(div().w(px(40.)).flex_none().text_color(rgb(MUTED)).child(format!("#{}", e.id)))
                         .child(div().w(px(120.)).flex_none().flex().child(badge(e.event.clone(), status_color(&e.event))))
                         .child(div().flex_1().min_w_0().overflow_hidden().child(one_line(e.title.clone())))
                         .when(!narrow, |d| d.child(div().w(px(300.)).flex_none().overflow_hidden().text_xs().text_color(rgb(MUTED))
                             .child(one_line(e.detail.clone()))))
                 }).collect::<Vec<_>>()
-            })).flex_1())
+            })).flex_1().into_any_element()
+        };
+        div().h(px(180.)).flex_none().flex().flex_col().border_t_1().border_color(rgb(LINE)).bg(rgb(PANEL))
+            .child(div().px_4().py_1().text_xs().text_color(rgb(MUTED)).child(data::events_title(only)))
+            .child(list)
     }
 
     /// The last card's result, one green line at the top, after the decision view moved on (`show_flash`).
@@ -1321,7 +1361,7 @@ impl Render for Board {
             .on_action(cx.listener(Self::fold_details))
             .on_action(cx.listener(Self::fold_route))
             .on_action(cx.listener(Self::fold_comments))
-            .on_action(cx.listener(Self::fold_files))
+            .on_action(cx.listener(Self::filter_or_files))
             .on_action(cx.listener(Self::edit_comment))
             .on_action(cx.listener(Self::leave_box))
             .on_action(cx.listener(Self::approve))
@@ -1387,7 +1427,7 @@ impl Render for Board {
                     .border_r_1().border_b_1().border_color(rgb(LINE)).child(list))
                 .child(div().flex_1().min_h_0().min_w_0().child(self.details(narrow))))
             .child(self.events(narrow, cx))
-            .child(self.footer("j/k move · enter decide (Backlog, In review, Blocked, wait for merge) or note (the rest) · i issue · l log · b browser · r reload · q quit"))
+            .child(self.footer("j/k move · enter decide (Backlog, In review, Blocked, wait for merge) or note (the rest) · i issue · l log · f events of this card / all · b browser · r reload · q quit"))
     }
 }
 
@@ -1459,5 +1499,11 @@ mod tests {
         // a plain q quits from the board only: in the box it is a letter
         assert!(runs("q", &Quit, &[CONTEXT]));
         assert!(!runs("q", &Quit, &[CONTEXT, comment_box::CONTEXT]));
+    }
+
+    #[test]
+    fn f_filters_the_events_but_is_a_letter_in_the_comment_box() {
+        assert!(runs("f", &FilterOrFiles, &[CONTEXT]));
+        assert!(!runs("f", &FilterOrFiles, &[CONTEXT, comment_box::CONTEXT]));
     }
 }

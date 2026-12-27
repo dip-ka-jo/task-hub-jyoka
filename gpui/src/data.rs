@@ -104,6 +104,7 @@ impl Task {
 
 #[derive(Clone, Debug)]
 pub struct Event {
+    /// When, as events.jsonl has it: UTC, `2026-01-02T03:04:05Z`.
     pub time: String,
     pub id: String,
     pub event: String,
@@ -175,6 +176,50 @@ pub fn ago(seconds: f64) -> String {
         3600..=86399 => format!("{}h", s / 3600),
         _ => format!("{}d", s / 86400),
     }
+}
+
+/// The seconds since 1970 of a time as task-hub writes it: UTC, `2026-01-02T03:04:05Z`. None for anything else.
+fn epoch(time: &str) -> Option<f64> {
+    let (date, clock) = time.strip_suffix('Z')?.split_once('T')?;
+    let three = |s: &str, by: char| -> Option<[i64; 3]> {
+        s.split(by).map(|n| n.parse().ok()).collect::<Option<Vec<i64>>>()?.try_into().ok()
+    };
+    let ([y, m, d], [h, min, s]) = (three(date, '-')?, three(clock, ':')?);
+    if !(1970..=9999).contains(&y) || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    // the days up to a date, with the year starting in March so that a leap day is its last one
+    let (y, m) = if m > 2 { (y, m - 3) } else { (y - 1, m + 9) };
+    let days = y * 365 + y / 4 - y / 100 + y / 400 + (m * 153 + 2) / 5 + d - 1 - 719_468;
+    Some((days * 86400 + h * 3600 + min * 60 + s) as f64)
+}
+
+/// An event's time as its row shows it at `now`: "5m ago", "2h ago", "3d ago". A time that cannot be read shows as it is.
+pub fn event_age(time: &str, now: f64) -> String {
+    epoch(time).map_or_else(|| time.to_string(), |at| format!("{} ago", ago(now - at)))
+}
+
+/// The exact time, for the tooltip: `2026-01-02 03:04:05 UTC`.
+pub fn event_time(time: &str) -> String {
+    time.strip_suffix('Z').map_or_else(|| time.to_string(), |t| format!("{} UTC", t.replace('T', " ")))
+}
+
+/// How many events the board lists.
+const EVENTS_SHOWN: usize = 50;
+
+/// The events the board lists, as indexes into `events` (newest first): the newest ones, of the card `only` when it
+/// is given. The limit comes after the filter, so a card's older events show too.
+pub fn shown_events(events: &[Event], only: Option<&str>) -> Vec<usize> {
+    (0..events.len()).filter(|&ix| only.is_none_or(|id| events[ix].id == id)).take(EVENTS_SHOWN).collect()
+}
+
+/// The title over the events, and the line in place of the list when `only`'s card has none.
+pub fn events_title(only: Option<&str>) -> String {
+    only.map_or_else(|| "EVENTS".into(), |id| format!("EVENTS · #{id}"))
+}
+
+pub fn no_events(only: Option<&str>) -> String {
+    only.map_or_else(|| "no events yet".into(), |id| format!("no events for #{id}"))
 }
 
 /// A cheap fingerprint of the files a Snapshot depends on: their modification times. The watcher compares it every
@@ -288,17 +333,17 @@ fn tasks(items: &[Value], issues: &str) -> Vec<Task> {
     result
 }
 
-fn events(limit: usize) -> Vec<Event> {
+/// All the events, newest first: the board can list one card's, however old (`shown_events`).
+fn events() -> Vec<Event> {
     let all = fs::read_to_string(state("events.jsonl")).unwrap_or_default();
-    let lines: Vec<&str> = all.lines().filter(|l| l.starts_with('{')).collect();
-    lines[lines.len().saturating_sub(limit)..].iter().rev()
+    all.lines().rev().filter(|l| l.starts_with('{'))
         .filter_map(|l| serde_json::from_str::<Value>(l).ok())
         .map(|e| {
             let detail = ["reason", "decision", "pr"].iter()
                 .filter_map(|k| e.get(*k).map(shown).filter(|v| !v.is_empty() && v != "false"))
                 .collect::<Vec<_>>().join(" · ");
             Event {
-                time: text(&e, "time").replace('T', " ").trim_end_matches('Z').get(5..16).unwrap_or("").to_string(),
+                time: text(&e, "time"),
                 id: shown(&e["id"]),
                 event: shown(&e["event"]),
                 title: text(&e, "title"),
@@ -309,7 +354,7 @@ fn events(limit: usize) -> Vec<Event> {
 
 /// Read everything. Never panics: a problem becomes `error`, and the UI shows it.
 pub fn load() -> Snapshot {
-    let mut snap = Snapshot { events: events(50), ..Default::default() };
+    let mut snap = Snapshot { events: events(), ..Default::default() };
     let issues = match issues_repo() {
         Ok(i) => i,
         Err(e) => return Snapshot { error: Some(e), ..snap },
@@ -465,6 +510,63 @@ mod field_tests {
         assert_eq!(card(["o/r", "claude", "main", "~/wt/7", "https://x/pull/8", "2026-01-02T03:04:05Z", "#3"]).shown_fields(),
                    [("repo", "o/r"), ("agent", "claude"), ("base", "main"), ("worktree", "~/wt/7"), ("PR", "https://x/pull/8"),
                     ("started", "2026-01-02T03:04:05Z"), ("waits for", "#3")]);
+    }
+}
+
+#[cfg(test)]
+mod event_tests {
+    use super::*;
+
+    fn event(id: &str) -> Event {
+        Event { time: String::new(), id: id.into(), event: "Ready".into(), title: String::new(), detail: String::new() }
+    }
+
+    #[test]
+    fn a_time_is_read_as_utc() {
+        assert_eq!(epoch("1970-01-01T00:00:00Z"), Some(0.));
+        assert_eq!(epoch("2000-02-29T12:00:00Z"), Some(951_825_600.));
+        assert_eq!(epoch("2000-03-01T00:00:00Z"), Some(951_868_800.));
+        assert_eq!(epoch("2026-01-02T03:04:05Z"), Some(1_767_323_045.));
+        for bad in ["", "Z", "2026-01-02", "2026-13-02T03:04:05Z", "2026-01-02T03:04Z", "2026-01-02T03:04:05+09:00"] {
+            assert_eq!(epoch(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn an_event_shows_how_long_ago_it_was() {
+        let now = epoch("2026-03-01T00:10:00Z").unwrap();
+        assert_eq!(event_age("2026-03-01T00:09:30Z", now), "30s ago");
+        assert_eq!(event_age("2026-03-01T00:05:00Z", now), "5m ago");
+        assert_eq!(event_age("2026-02-28T22:10:00Z", now), "2h ago"); // over the end of a month
+        assert_eq!(event_age("2026-02-26T00:00:00Z", now), "3d ago");
+        assert_eq!(event_age("2026-03-01T00:10:09Z", now), "0s ago"); // a clock a little ahead
+        assert_eq!(event_age("soon", now), "soon");
+        assert_eq!(event_time("2026-03-01T00:09:30Z"), "2026-03-01 00:09:30 UTC");
+    }
+
+    #[test]
+    fn only_the_selected_cards_events_are_listed() {
+        let events = ["7", "441", "44", "7"].map(event);
+        assert_eq!(shown_events(&events, None), [0, 1, 2, 3]);
+        assert_eq!(shown_events(&events, Some("7")), [0, 3]);
+        assert_eq!(shown_events(&events, Some("44")), [2]); // the whole number, not its start
+        assert_eq!(shown_events(&events, Some("9")), [0usize; 0]);
+    }
+
+    #[test]
+    fn a_cards_events_older_than_the_newest_fifty_are_found() {
+        let mut events = vec![event("7"); 60];
+        events.push(event("441"));
+        assert_eq!(shown_events(&events, None), (0..50).collect::<Vec<_>>());
+        assert_eq!(shown_events(&events, Some("7")).len(), 50);
+        assert_eq!(shown_events(&events, Some("441")), [60]);
+    }
+
+    #[test]
+    fn the_title_and_the_empty_line_name_the_card() {
+        assert_eq!(events_title(None), "EVENTS");
+        assert_eq!(events_title(Some("441")), "EVENTS · #441");
+        assert_eq!(no_events(Some("441")), "no events for #441");
     }
 }
 
