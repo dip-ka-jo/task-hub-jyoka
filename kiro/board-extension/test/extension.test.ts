@@ -544,7 +544,7 @@ test('素の task を呼ぶコードがない: プロセスを起動するのは
   const given = sources.filter(f => f.endsWith('.ts')).flatMap(f =>
     readFileSync(f, 'utf8').match(/\b(?:execTask|taskCli)\((?!args:).*?(?=, (?:TIMEOUT_MS|SHOW_MS|ACTION_MS)\b)/g) ?? [])
   assert.deepEqual(given.sort(), ["execTask(['list', ...(fresh ? ['--max-age', '0'] : [])]",
-    "taskCli(['show', o.id, '--json']", 'taskCli(argsOf(action, given)', 'taskCli(argsOf(action, t.id)'])
+    "taskCli(['show', id, '--json']", 'taskCli(argsOf(action, given)', 'taskCli(argsOf(action, t.id)'])
   const report = createRequire(import.meta.url)(join(dir, 'report.js'))
   assert.deepEqual([...report.ACTIONS, ...report.ROW_ACTIONS].map((a: string) => report.argsOf(a, '12')),
     [['merge', '12'], ['send-back', '12', '-'], ['comment', '12', '-'], ['start', '12'], ['done', '12'], ['start', '12'],
@@ -825,9 +825,9 @@ test('カードの行に Goal・変更・ログの操作が出て、PR の行は
     const review = b.view('要対応 2')
     // the cards waiting on you also have Decide; the others only Goal, Changes and Log
     assert.deepEqual(review.map((i: any) => i.contextValue), ['taskHub.card.decide', 'taskHub.card.decide.blocked'])
-    assert.deepEqual(b.view('待ち 2').map((i: any) => i.contextValue), ['taskHub.card.decide', 'taskHub.card'])
+    assert.deepEqual(b.view('待ち 2').map((i: any) => i.contextValue), ['taskHub.card.decide', 'taskHub.card.note'])
     assert.deepEqual(b.view('Backlog 1').map((i: any) => i.contextValue), ['taskHub.card.backlog'])
-    assert.deepEqual(b.view('実行中 2').map((i: any) => i.contextValue), ['taskHub.card', 'taskHub.card'])
+    assert.deepEqual(b.view('実行中 2').map((i: any) => i.contextValue), ['taskHub.card.note', 'taskHub.card.note'])
     assert.deepEqual(items.filter((m: any) => m.command === 'taskHub.task.decide').map((m: any) => [m.when, m.group]), [
       ['view == taskHub.board && viewItem =~ /^taskHub\\.card\\.decide/', 'inline@0'],
       ['view == taskHub.board && viewItem =~ /^taskHub\\.card\\.decide/', 'task@0']])
@@ -837,7 +837,7 @@ test('カードの行に Goal・変更・ログの操作が出て、PR の行は
     assert.deepEqual(when('taskHub.task.cancel'),
       Array(2).fill('view == taskHub.board && viewItem =~ /^taskHub\\.card\\.(backlog|decide\\.blocked)$/'))
     assert.deepEqual(p.contributes.menus.commandPalette.filter((m: any) => m.when === 'false').map((m: any) => m.command),
-      ['taskHub.task.start', 'taskHub.task.cancel'])
+      ['taskHub.task.open', 'taskHub.task.start', 'taskHub.task.cancel'])
     assert.equal(review[0].command, undefined) // the card's own row opens nothing by itself, as before
     const children = b.view('要対応 2', '#75 Test kiro automation workflow')
     assert.deepEqual(children.map((i: any) => i.contextValue), [undefined, undefined]) // verdict and PR rows: no actions
@@ -1283,6 +1283,8 @@ const fakeTask = (shown: () => string) => {
   return t
 }
 const listRun = async () => ({ exitCode: 0, stdout: LIST, stderr: '' })
+// #75 is the only card under 要対応: after a decision on it, the view has no card to go on to
+const aloneRun = async () => ({ exitCode: 0, stdout: LIST.replace(/^.*"110".*\n/m, ''), stderr: '' })
 
 test('判断の画面: 要対応のカードから開き、task show --json で読み、task-gpui の順に出す。Markdown は IDE が描く', async () => {
   const task = fakeTask(() => showOf('75', 'In review', '2026-11-03T00:00:00Z'))
@@ -1398,7 +1400,7 @@ test('判断の画面: Please review のチェックはこのマシンに残り�
 test('判断の画面: 承認は確かめてから task merge、やめたら動かさない。済んだらボードとレポートを読み直す', async () => {
   const task = fakeTask(() => showOf('75', 'In review', '2026-11-03T00:00:00Z'))
   const fresh: boolean[] = []
-  const b = start(async f => (fresh.push(f === true), { exitCode: 0, stdout: LIST, stderr: '' }), NO_FILES, memento(), task.exec)
+  const b = start(async f => (fresh.push(f === true), aloneRun()), NO_FILES, memento(), task.exec)
   try {
     await b.refresh()
     await b.seen.commands.get('taskHub.task.decide')!('75')
@@ -1417,7 +1419,7 @@ test('判断の画面: 承認は確かめてから task merge、やめたら動�
     assert.equal(panel.posted[1].kind, 'busy')
     assert.equal(panel.posted[1].busy, true)
     assert.deepEqual(panel.posted[2], { type: 'status', kind: 'done', label: '済み', text: 'task merge 75\nmerge:\n  id: 75\n  position: 1',
-      busy: false, clear: false })
+      busy: true, clear: false }) // locked until the card is read again
     assert.deepEqual(fresh, [false, true]) // the board, from GitHub
     assert.match(panel.webview.html, /class="result done"><span class="kind">済み<\/span><pre>task merge 75\nmerge:/)
   } finally {
@@ -1427,7 +1429,7 @@ test('判断の画面: 承認は確かめてから task merge、やめたら動�
 
 test('判断の画面: 差し戻しとメモは文を標準入力にそのまま渡す。空なら動かさない。失敗は出力を出し、文を残す', async () => {
   const task = fakeTask(() => showOf('75', 'In review', '2026-11-03T00:00:00Z'))
-  const b = start(listRun, NO_FILES, memento(), task.exec)
+  const b = start(aloneRun, NO_FILES, memento(), task.exec)
   try {
     await b.refresh()
     await b.seen.commands.get('taskHub.task.decide')!('75')
@@ -1726,5 +1728,236 @@ test('判断の画面: もう一度は task start を動かし、待っている
     assert.doesNotMatch(done.text, /始まりました/)
   } finally {
     b.stop()
+  }
+})
+
+// ---------- going on to the next card, and the cards not to decide yet ----------
+
+// A board and a `task` that change together: an action moves its card to another column.
+const fakeBoard = (statuses: Record<string, string>) => {
+  const calls: string[][] = []
+  const comments: Record<string, string[]> = {}
+  const state = {
+    statuses, calls, fail: false, held: undefined as undefined | Promise<unknown>,
+    run: async () => {
+      const rows = Object.entries(statuses).filter(([, s]) => s !== 'Done')
+      const stdout = `counts: ${rows.length}\ntasks[${rows.length}]{id,title,status,repo,agent,waits_for}:\n` +
+        rows.map(([id, s]) => `  "${id}",card ${id},${s},you/app,"",""\n`).join('')
+      return { exitCode: 0, stdout, stderr: '' }
+    },
+    exec: async (args: string[], _ms: number, stdin?: string) => {
+      calls.push(args)
+      const [cmd, id = ''] = args
+      if (cmd === 'show') {
+        const report = ['Backlog', 'Ready', 'In progress'].includes(statuses[id]!) ? '' : REPORT
+        return { exitCode: 0, stderr: '', stdout: JSON.stringify({
+          task: { id, title: `card ${id}`, status: statuses[id], repo: 'you/app', pr: report ? 'https://github.com/you/app/pull/1' : '' },
+          body: `Goal of ${id}`, report, reported: report ? 't1' : '',
+          comments: (comments[id] ?? []).map(body => ({ author: 'you', createdAt: 't2', body })) }) }
+      }
+      if (state.held) await state.held
+      if (state.fail) return { exitCode: 1, stdout: 'error: HTTP 502\n', stderr: '' }
+      if (cmd === 'comment') (comments[id] ??= []).push(stdin!)
+      else statuses[id] = cmd === 'merge' ? 'wait for merge' : cmd === 'done' ? 'Done' : 'In progress'
+      return { exitCode: 0, stdout: cmd === 'start' ? 'task:\n  status: In progress\n' : 'ok\n', stderr: '' }
+    },
+  }
+  return state
+}
+const openBoard = async (statuses: Record<string, string>) => {
+  const f = fakeBoard(statuses)
+  const b = start(f.run, NO_FILES, memento(), f.exec)
+  await b.refresh()
+  const open = async (id: string) => {
+    await b.seen.commands.get('taskHub.task.decide')!(id)
+    return b.seen.panels.at(-1)
+  }
+  return { f, b, open }
+}
+// What the page's script would post: `yes` answers the confirmation.
+const press = (b: ReturnType<typeof start>, panel: any, action: string, text = '', yes?: string) => {
+  if (yes) b.seen.answers.push(yes)
+  panel.send({ type: 'act', action, text })
+}
+const shows = (panel: any, id: string) => panel.webview.html.includes(`<h1>#${id} card ${id}</h1>`)
+const lineOf = (panel: any, id: 'prev' | 'left') => panel.webview.html.match(new RegExp(`<p id="${id}" class="${id}">([^<]*)</p>`))?.[1]
+
+test('次へ進む: 判断が済むと同じタブで次の要対応のカードを開き、前の結果と残りの枚数を出す。最後の次は先頭', async () => {
+  const { f, b, open } = await openBoard({ 110: 'Blocked', 75: 'In review', 130: 'In review', 64: 'Backlog', 90: 'wait for merge' })
+  try {
+    const panel = await open('130') // the last under 要対応
+    assert.equal(lineOf(panel, 'left'), 'ほかに判断を待つカード: あと 2 枚')
+    assert.equal(b.seen.trees[0].badge.value - 1, 2) // the sidebar's 要対応 without this card
+    press(b, panel, 'approve', '', '承認する')
+    await eventually(() => shows(panel, '110'), 'round to the top')
+    assert.equal(b.seen.panels.length, 1)
+    assert.equal(panel.title, '#110 判断')
+    assert.equal(lineOf(panel, 'prev'), '前のカード #130 承認: 済み')
+    assert.equal(lineOf(panel, 'left'), 'ほかに判断を待つカード: あと 1 枚')
+    assert.doesNotMatch(panel.webview.html, /class="result done"/)
+    const n = f.calls.length
+    panel.send({ type: 'act', action: 'note', text: 'late', card: '130' }) // from the page of the card before
+    panel.send({ type: 'draft', text: 'late', card: '130' })
+    await settle()
+    assert.equal(f.calls.length, n)
+    press(b, panel, 'sendBack', 'again', '差し戻しする')
+    await eventually(() => shows(panel, '75'))
+    assert.equal(lineOf(panel, 'prev'), '前のカード #110 差し戻し: 済み')
+    assert.match(panel.webview.html, /<textarea[^>]*><\/textarea>/)
+    assert.equal(lineOf(panel, 'left'), 'ほかに判断を待つカードはありません')
+    // no other card: the view stays, with the result and the one line; Backlog and wait for merge are not gone to
+    press(b, panel, 'approve', '', '承認する')
+    await eventually(() => panel.webview.html.includes('wait for merge</span>'), 'read again')
+    assert.ok(shows(panel, '75'))
+    assert.match(panel.webview.html, /class="result done"/)
+    assert.equal(lineOf(panel, 'left'), 'ほかに判断を待つカードはありません')
+    // opened again from the board, the tab is found by the card it shows now
+    await b.seen.commands.get('taskHub.task.decide')!('75')
+    assert.equal(b.seen.panels.length, 1)
+  } finally {
+    b.stop()
+  }
+})
+
+test('次へ進む: メモ、もう一度、完了にするのあとも次へ。wait for merge のカードからは先頭へ', async () => {
+  const { b, open } = await openBoard({ 110: 'Blocked', 75: 'In review', 130: 'In review', 90: 'wait for merge' })
+  try {
+    const panel = await open('90')
+    press(b, panel, 'note', 'memo')
+    await eventually(() => shows(panel, '110'), 'from the top')
+    press(b, panel, 'retry', '', 'もう一度動かす')
+    await eventually(() => shows(panel, '75'))
+    assert.equal(lineOf(panel, 'prev'), '前のカード #110 もう一度: 済み。始まりました')
+    press(b, panel, 'note', 'memo') // the card stays under 要対応: the view still goes on
+    await eventually(() => shows(panel, '130'))
+    assert.equal(lineOf(panel, 'prev'), '前のカード #75 メモ: 済み')
+  } finally {
+    b.stop()
+  }
+  const task = fakeTask(() => showOf('75', 'In review', 't1', '').replace(/\\n\\nPR: [^"]*/, ''))
+  const c = start(listRun, NO_FILES, memento(), task.exec)
+  try {
+    await c.refresh()
+    await c.seen.commands.get('taskHub.task.decide')!('75')
+    press(c, c.seen.panels[0], 'finish', '', '完了にする')
+    await eventually(() => task.calls.at(-1)!.args.join(' ') === 'show 110 --json', 'the next card read')
+  } finally {
+    c.stop()
+  }
+})
+
+test('次へ進まない: 失敗とやめたときは今のカードのまま、書いた文も残る', async () => {
+  const { f, b, open } = await openBoard({ 75: 'In review', 110: 'Blocked' })
+  try {
+    const panel = await open('75')
+    press(b, panel, 'sendBack', 'とても長い指示') // Esc, before the typing was posted as a draft
+    await eventually(() => panel.posted.length === 1)
+    panel.send({ type: 'command', name: 'reload' })
+    await eventually(() => f.calls.length === 2 && /<textarea[^>]*>とても長い指示<\/textarea>/.test(panel.webview.html))
+    f.fail = true
+    press(b, panel, 'sendBack', 'とても長い指示', '差し戻しする')
+    await eventually(() => panel.posted.some((m: any) => m.kind === 'failed'))
+    await settle()
+    assert.equal(panel.posted.at(-1).clear, false)
+    assert.ok(shows(panel, '75'))
+    assert.deepEqual(f.calls.map(c => c[0]), ['show', 'show', 'send-back'])
+    assert.equal(b.seen.panels.length, 1)
+  } finally {
+    b.stop()
+  }
+})
+
+test('次へ進む: コメント欄に文がある画面はほかのカードに置き換えず、次は別のタブで開く', async () => {
+  const { b, open } = await openBoard({ 75: 'In review', 110: 'Blocked' })
+  try {
+    const panel = await open('75')
+    press(b, panel, 'approve', '書きかけ', '承認する')
+    await eventually(() => b.seen.panels.length === 2 && shows(b.seen.panels[1], '110') && panel.webview.html.includes('wait for merge'))
+    assert.ok(shows(panel, '75'))
+    assert.match(panel.webview.html, /<textarea[^>]*>書きかけ<\/textarea>/)
+    assert.equal(lineOf(b.seen.panels[1], 'prev'), '前のカード #75 承認: 済み')
+  } finally {
+    b.stop()
+  }
+})
+
+test('次へ進む: 次のカードが別のタブにあれば前に出す。そこの書きかけの文は残る', async () => {
+  const { b, open } = await openBoard({ 75: 'In review', 110: 'Blocked' })
+  try {
+    const other = await open('110')
+    other.send({ type: 'draft', text: 'こちらの下書き' })
+    const panel = await open('75')
+    press(b, panel, 'approve', '', '承認する')
+    await eventually(() => other.revealed === 1 && lineOf(other, 'prev') === '前のカード #75 承認: 済み' && panel.webview.html.includes('wait for merge'))
+    assert.equal(b.seen.panels.length, 2)
+    assert.ok(shows(panel, '75'))
+    assert.match(other.webview.html, /<textarea[^>]*>こちらの下書き<\/textarea>/)
+  } finally {
+    b.stop()
+  }
+})
+
+test('残りの枚数: ボードを読み直すと、開いている画面の数もサイドバーに合わせる', async () => {
+  const { f, b, open } = await openBoard({ 75: 'In review', 110: 'Blocked' })
+  try {
+    const panel = await open('75')
+    f.statuses['130'] = 'In review'
+    await b.refresh()
+    assert.deepEqual(panel.posted.at(-1), { type: 'left', text: 'ほかに判断を待つカード: あと 2 枚' })
+    assert.equal(b.seen.trees[0].badge.value, 3)
+  } finally {
+    b.stop()
+  }
+})
+
+test('Backlog: 同じ画面で Goal を先頭に読み、始めるとメモだけ。レポートがなくても崩れず、そのまま始められる', async () => {
+  const p = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'))
+  const when = p.contributes.menus['view/item/context'].find((m: any) => m.command === 'taskHub.task.open').when as string
+  const pattern = new RegExp(when.split('=~ /')[1]!.slice(0, -1))
+  assert.deepEqual(['taskHub.card.backlog', 'taskHub.card.note', 'taskHub.card', 'taskHub.card.decide'].map(v => pattern.test(v)),
+    [true, true, false, false])
+  const { f, b } = await openBoard({ 64: 'Backlog', 75: 'In review' })
+  try {
+    await b.seen.commands.get('taskHub.task.open')!('64')
+    const panel = b.seen.panels[0]
+    const html = panel.webview.html
+    assert.ok(html.indexOf('<h2>Goal</h2>') > 0 && html.indexOf('Goal of 64') < html.indexOf('<textarea'))
+    assert.ok(html.indexOf('<h2>Goal</h2>') < html.indexOf('<h2>コメント 0 件</h2>'))
+    assert.doesNotMatch(html, /Please review|最新のレポート|まだレポートがありません/)
+    assert.deepEqual(buttonsOf(html), ['start', 'note'])
+    press(b, panel, 'start') // Esc
+    await eventually(() => panel.posted.length === 1)
+    assert.equal(b.seen.asked[0].detail, 'task start 64')
+    assert.equal(f.calls.length, 1)
+    press(b, panel, 'start', '', '始める')
+    await eventually(() => buttonsOf(panel.webview.html).join() === 'note', 'read again')
+    assert.deepEqual(f.calls[1], ['start', '64'])
+    assert.ok(shows(panel, '64')) // Start does not go on
+    assert.match(panel.webview.html, /始まりました/)
+  } finally {
+    b.stop()
+  }
+})
+
+test('Ready と In progress: Goal とコメントを出し、ボタンはメモだけ。メモのあとは進まず、書いたメモが見える', async () => {
+  for (const status of ['Ready', 'In progress']) {
+    const { f, b, open } = await openBoard({ 111: status, 75: 'In review' })
+    try {
+      const panel = await open('111')
+      assert.match(panel.webview.html, /<h2>Goal<\/h2>/)
+      assert.deepEqual(buttonsOf(panel.webview.html), ['note'])
+      press(b, panel, 'approve')
+      await eventually(() => panel.posted.length === 1)
+      assert.equal(panel.posted[0].kind, 'notrun')
+      press(b, panel, 'note', 'テストも足して')
+      await eventually(() => panel.webview.html.includes('<h2>コメント 1 件</h2>'), 'comments read again')
+      assert.match(panel.webview.html, /テストも足して/)
+      assert.match(panel.webview.html, /class="result done"/)
+      assert.ok(shows(panel, '111'))
+      assert.equal(b.seen.panels.length, 1)
+      assert.deepEqual(f.calls.map(c => c[0]), ['show', 'comment', 'show'])
+    } finally {
+      b.stop()
+    }
   }
 })

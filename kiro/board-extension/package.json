@@ -25,6 +25,7 @@
     "commands": [
       { "command": "taskHub.board.refresh", "title": "更新", "category": "task-hub", "icon": "$(refresh)" },
       { "command": "taskHub.task.decide", "title": "判断する", "category": "task-hub", "icon": "$(comment-discussion)" },
+      { "command": "taskHub.task.open", "title": "カードを開く", "category": "task-hub", "icon": "$(comment)" },
       { "command": "taskHub.task.start", "title": "始める", "category": "task-hub", "icon": "$(play)" },
       { "command": "taskHub.task.cancel", "title": "取り消す", "category": "task-hub", "icon": "$(close)" },
       { "command": "taskHub.task.goal", "title": "Goal を開く", "category": "task-hub", "icon": "$(book)" },
@@ -39,6 +40,8 @@
       "view/item/context": [
         { "command": "taskHub.task.decide", "when": "view == taskHub.board && viewItem =~ /^taskHub\\.card\\.decide/", "group": "inline@0" },
         { "command": "taskHub.task.decide", "when": "view == taskHub.board && viewItem =~ /^taskHub\\.card\\.decide/", "group": "task@0" },
+        { "command": "taskHub.task.open", "when": "view == taskHub.board && viewItem =~ /^taskHub\\.card\\.(backlog|note)$/", "group": "inline@0" },
+        { "command": "taskHub.task.open", "when": "view == taskHub.board && viewItem =~ /^taskHub\\.card\\.(backlog|note)$/", "group": "task@0" },
         { "command": "taskHub.task.start", "when": "view == taskHub.board && viewItem == taskHub.card.backlog", "group": "inline@0" },
         { "command": "taskHub.task.start", "when": "view == taskHub.board && viewItem == taskHub.card.backlog", "group": "task@0" },
         { "command": "taskHub.task.cancel", "when": "view == taskHub.board && viewItem =~ /^taskHub\\.card\\.(backlog|decide\\.blocked)$/", "group": "task@4" },
@@ -56,6 +59,7 @@
         { "command": "taskHub.board.show", "when": "resourceScheme =~ /^taskhub-(goal|diff|log)$/", "group": "navigation@2" }
       ],
       "commandPalette": [
+        { "command": "taskHub.task.open", "when": "false" },
         { "command": "taskHub.task.start", "when": "false" },
         { "command": "taskHub.task.cancel", "when": "false" },
         { "command": "taskHub.log.follow", "when": "resourceScheme == taskhub-log && !taskHub.logFollowing" },

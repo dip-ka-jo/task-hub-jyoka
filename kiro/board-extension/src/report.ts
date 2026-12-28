@@ -225,7 +225,8 @@ export const parseReport = (comment: string): Report => {
 // ---------- the actions ----------
 
 // The decision view's buttons are ACTIONS. Retry and Finish show only on the cards they apply to. Start and Cancel are
-// the board row's buttons (ROW_ACTIONS): the same confirm, run and read-again, without the view.
+// the board row's buttons (ROW_ACTIONS): the same confirm, run and read-again, without the view. Start is also a
+// button of the view on a Backlog card.
 export type Action = 'approve' | 'sendBack' | 'note' | 'retry' | 'finish' | 'start' | 'cancel'
 export const ACTIONS: Action[] = ['approve', 'sendBack', 'note', 'retry', 'finish']
 export const ROW_ACTIONS: Action[] = ['start', 'cancel']
@@ -273,6 +274,34 @@ export const applies = (action: Action, status: string, pr: string): boolean => 
 // Whether the view draws the button at all: Retry and Finish only where they apply, the others always (disabled if not).
 export const shows = (action: Action, status: string, pr: string): boolean =>
   (action !== 'retry' && action !== 'finish') || applies(action, status, pr)
+
+// The cards that are not decided on yet: the view shows their Goal and comments, not a report to judge.
+export const showsGoal = (status: string): boolean => ['Backlog', 'Ready', 'In progress'].includes(base(status))
+// The view's buttons for a card: Start and Note on Backlog, Note alone on Ready and In progress.
+export const viewActions = (status: string, pr: string): Action[] =>
+  base(status) === 'Backlog' ? ['start', 'note'] : showsGoal(status) ? ['note']
+    : ACTIONS.filter(a => shows(a, status, pr))
+
+// Whether the view goes on to the next card after this action worked on a card of this column (as task-gpui: not
+// after a Note on a Ready or In progress card; nor after Start, after which the card is read again).
+export const movesOn = (action: Action, status: string): boolean =>
+  action !== 'start' && (decidable(status) || base(status) === 'Backlog')
+
+// The card to open after the card `current`: the first one after it in `before` (the needs-you cards as they were, the
+// longest wait first) that is still in `after`, going round to the top; cards that came since are at the end. A current
+// card that was not one of them starts from the top. Undefined when no other card needs a decision.
+export const nextToDecide = (before: string[], after: string[], current: string): string | undefined => {
+  const order = [...before, ...after.filter(id => !before.includes(id))]
+  const start = order.indexOf(current) + 1
+  return [...order.slice(start), ...order.slice(0, start)].find(id => id !== current && after.includes(id))
+}
+
+// How many other cards wait for a decision, as the view says it.
+export const leftText = (needsYou: string[] | undefined, current: string): string => {
+  if (!needsYou) return '' // the board could not be read
+  const n = needsYou.filter(id => id !== current).length
+  return n > 0 ? `ほかに判断を待つカード: あと ${n} 枚` : 'ほかに判断を待つカードはありません'
+}
 
 // The card's PR as events.jsonl last named it, '' when it does not (the card has none, or it ran on another machine).
 // A `reverted` event names the revert's PR, not the card's.

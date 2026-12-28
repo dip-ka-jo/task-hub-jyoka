@@ -2,11 +2,13 @@
 // Markdown already turned into HTML (by the IDE's Markdown extension, else shown as text). The page loads only the
 // script and style shipped in media/ (CSP); its links go through the extension, which opens https ones in the browser.
 import type { Action, Report, Shown } from './report.ts'
-import { ACTIONS, LABELS, applies, shows, takesText } from './report.ts'
+import { LABELS, applies, showsGoal, takesText, viewActions } from './report.ts'
 
 export type Result = { kind: 'done' | 'failed' | 'notrun' | 'busy'; text: string }
 export type Page = {
   shown: Shown; report: Report; ticked: string[]; draft: string; readAt: string; result?: Result; busy: boolean
+  prev?: string // the last card's result, in one line, after the view went on from it
+  left?: string // how many other cards wait for a decision
 }
 export type Assets = { csp: string; nonce: string; script: string; style: string }
 export type Render = (markdown: string) => string
@@ -24,7 +26,8 @@ export const clean = (html: string): string => html
 
 // Every piece of Markdown the page shows, so decide.ts can render them all before building it.
 export const markdownOf = (shown: Shown, r: Report): string[] => [
-  r.blocked, r.summary, r.howToCheck, ...r.review, r.details, r.learningRoute, r.automatedReview,
+  ...(showsGoal(shown.task.status) ? [shown.body, shown.report]
+    : [r.blocked, r.summary, r.howToCheck, ...r.review, r.details, r.learningRoute, r.automatedReview]),
   ...shown.comments.filter(c => c.body !== shown.report).map(c => c.body),
 ].filter(s => s.trim() !== '')
 
@@ -45,6 +48,9 @@ const verdictLine = (r: Report): string => {
   return `<p class="verdict ${cls}">自動レビュー: <strong>${esc(v.verdict)}</strong>${esc(counts)}${how ? ` (${esc(how)})` : ''}</p>`
 }
 
+const top = (prev = '', left = ''): string =>
+  `<p id="prev" class="prev">${esc(prev)}</p>\n<p id="left" class="left">${esc(left)}</p>`
+
 const WHY_NOT: Record<Action, string> = {
   approve: 'PR のある In review か Blocked のカードだけ承認できます',
   sendBack: 'In review、wait for merge、Blocked のカードだけ差し戻せます',
@@ -62,26 +68,33 @@ export const page = (p: Page, render: Render, a: Assets): string => {
   const { shown, report: r } = p
   const t = shown.task
   const md = (s: string): string => s.trim() === '' ? '' : `<div class="md">${clean(render(s))}</div>`
+  const goal = showsGoal(t.status)
   const head = `<header>
+${top(p.prev, p.left)}
 <h1>#${esc(t.id)} ${esc(t.title)}</h1>
 <p class="meta"><span class="status">${esc(t.status)}</span>${t.repo ? ` · ${esc(t.repo)}` : ''}${t.waitsFor ? ` · 待ち: ${esc(t.waitsFor)}` : ''} · ${esc(p.readAt)} に読んだ</p>
 <p class="links">${[link(t.url, 'Issue'), link(t.pr || r.pr, 'PR')].filter(s => s).join(' · ')}
 <span class="tools"><button data-cmd="reload" title="task show をもう一度">読み直す</button><button data-cmd="goal">Goal</button><button data-cmd="changes">変更</button><button data-cmd="log">ログ</button></span></p>
-${verdictLine(r)}
+${goal ? '' : verdictLine(r)}
 </header>`
   const review = r.review.length === 0 ? '' : `<ul class="checks">${r.review.map((item, i) =>
     `<li><label><input type="checkbox" data-item="${i}"${p.ticked.includes(item) ? ' checked' : ''}><div class="md">${clean(render(item))}</div></label></li>`).join('')}</ul>`
   const others = shown.comments.filter(c => c.body !== shown.report)
   const comments = others.map(c => `<article class="comment ${c.kind}"><p class="who">${esc(c.author || '?')} · ${esc(c.createdAt)}${c.kind === 'human' ? '' : ` · ${c.kind === 'report' ? '前のレポート' : 'replanner'}`}</p>${md(c.body)}</article>`).join('')
-  const body = shown.report === ''
+  // Backlog, Ready, In progress: the Goal and the comments (a Note shows there), the report of an earlier run folded
+  const main = goal ? [section('Goal', md(shown.body) || '<p>Goal がありません。</p>'), fold('最新のレポート', md(shown.report)),
+    section(`コメント ${others.length} 件`, comments || '<p>コメントはまだありません。</p>')].join('\n') : ''
+  const body = goal ? main : shown.report === ''
     ? `<section class="empty"><p>まだレポートがありません。Issue のコメントは下にあります。</p></section>`
     : [section('Blocked', md(r.blocked), 'blocked'), section('Summary', md(r.summary)),
       section('How to check it yourself', md(r.howToCheck)), section('Please review', review)].join('\n')
-  const buttons = ACTIONS.filter(act => shows(act, t.status, t.pr || r.pr)).map(act => {
+  const actions = viewActions(t.status, t.pr || r.pr)
+  const folds = goal ? '' : `${fold('Details', md(r.details))}${fold('Learning route', md(r.learningRoute))}${fold('Automated review', md(r.automatedReview))}${fold(`コメント ${others.length} 件`, comments)}`
+  const buttons = actions.map(act => {
     const ok = applies(act, t.status, t.pr || r.pr)
     return `<button class="act ${act}" data-act="${act}" data-off="${ok ? '' : '1'}"${ok && !p.busy ? '' : ' disabled'}${ok ? '' : ` title="${esc(WHY_NOT[act])}"`}>${esc(LABELS[act])}</button>`
   }).join('')
-  const needText = ACTIONS.filter(takesText).map(act => LABELS[act]).join('と')
+  const needText = actions.filter(takesText).map(act => LABELS[act]).join('と')
   return `<!DOCTYPE html>
 <html lang="ja">
 <head>
@@ -91,11 +104,11 @@ ${verdictLine(r)}
 <link rel="stylesheet" href="${esc(a.style)}">
 <title>#${esc(t.id)} 判断</title>
 </head>
-<body>
+<body data-card="${esc(t.id)}">
 ${head}
 <main>
 ${body}
-${fold('Details', md(r.details))}${fold('Learning route', md(r.learningRoute))}${fold('Automated review', md(r.automatedReview))}${fold(`コメント ${others.length} 件`, comments)}
+${folds}
 </main>
 <footer>
 <textarea id="box" rows="4" placeholder="${esc(needText)}の文(Issue にあなたのコメントとして残ります)">${esc(p.draft)}</textarea>
@@ -108,7 +121,7 @@ ${resultLine(p.result)}
 }
 
 // Before `task show` answers, and when it fails.
-export const notice = (title: string, text: string, a: Assets, retry: boolean): string => `<!DOCTYPE html>
+export const notice = (title: string, text: string, a: Assets, retry: boolean, card = '', prev = ''): string => `<!DOCTYPE html>
 <html lang="ja">
 <head>
 <meta charset="UTF-8">
@@ -116,8 +129,8 @@ export const notice = (title: string, text: string, a: Assets, retry: boolean): 
 <link rel="stylesheet" href="${esc(a.style)}">
 <title>${esc(title)}</title>
 </head>
-<body>
-<header><h1>${esc(title)}</h1></header>
+<body data-card="${esc(card)}">
+<header>${top(prev)}<h1>${esc(title)}</h1></header>
 <p class="notice">${esc(text)}</p>
 ${retry ? '<p><button data-cmd="reload">読み直す</button></p>' : ''}
 <script nonce="${a.nonce}" src="${esc(a.script)}"></script>
