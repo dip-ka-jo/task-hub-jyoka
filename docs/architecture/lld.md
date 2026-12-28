@@ -1038,16 +1038,19 @@ Blocked の digest の `reason` は `## Blocked` の 1 行目だけで、エー�
 
 | すること | 動かすもの | 決まり |
 |---|---|---|
-| 開く | `task show <id> --json` | 判断できるカード(`decidable`: In review、wait for merge、Blocked。段階つきも)の行の `taskHub.card.decide`、または番号。番号は数字だけ。1 枚に 1 つのタブで、開き直すとそのタブを前に出して読み直す |
+| 開く | `task show <id> --json` | 判断できるカード(`decidable`: In review、wait for merge、Blocked。段階つきも)の行の `taskHub.card.decide`(`taskHub.task.decide`)、Backlog、Ready、In progress の行の `taskHub.card.backlog` と `taskHub.card.note`(`taskHub.task.open`)、または番号。番号は数字だけ。1 枚に 1 つのタブで、開き直すとそのタブを前に出して読み直す |
+| Backlog、Ready、In progress | 同じ | `showsGoal`: Goal(本文)、前のレポート(畳む)、コメント(開いたまま)を出し、レポートの分け方は使わない。ボタンは `viewActions`: Backlog は `start` と `note`、Ready と In progress は `note` |
+| 残りの枚数 | なし | `leftText`: ボードの要対応(`groups` の `needs-you`)から今のカードを除いた数。ボードを読み直して数が変わると、開いている画面へ `{type: 'left'}` を送る。ボードが読めないときは出さない |
 | レポートを分ける | `parseReport`(節は `report_parts` と同じ分け方。決まりどおりのレポートなら、task-gpui の `report.rs` の `parse` とも同じ) | `## Blocked`、`## Report` の `### Summary`、`### How to check it yourself`、`### Details`(知らない `###` と、Report の中の決まりにない `##` も Details へ。2 つ目の Summary なども Details に残す)、`## Please review` の一番上の項目と `Learning route:`、`## Automated review` の機械が読む 1 行(なければ `Verdict:` の行)、最後の `PR:` の行。コードの囲みの中の見出しは見出しにしない |
 | チェック | globalState の `taskHub.ticks` | `{"<id>": {reported, ticked: [項目の文]}}`。`reported` が今のレポートの `createdAt` と同じものだけを付ける。付けると、そのカードの古いものを置き換える |
 | 操作 | `argsOf`: `merge <id>`、`send-back <id> -`、`comment <id> -`、`start <id>`(もう一度。ボードの行の始める)、`done <id>`(完了にする。ボードの行の取り消す) | `applies`: 承認は PR のある In review と Blocked、差し戻しは In review、wait for merge、Blocked、メモはどれでも、もう一度は Blocked、完了にするは PR のない In review、始めるは Backlog、取り消すは Backlog と Blocked。メモ以外はモーダルで確かめる。取り消すの確かめは、PR が残ることも言う(`prStays`。PR は押したときに `events.jsonl` から `prIn` が読む。`reverted` の `pr` は revert のものなので使わない)。`startNote` が `task start` の出力から、始まったか(`status: In progress`)、Ready のまま待っているかを言う。同じカードは確かめている間も動いている間も 1 つだけ。文は標準入力で、差し戻しとメモは空なら動かさない。1 つのタブで同時に 1 つ |
-| 済んだあと | ボードの更新(`--max-age 0`)、`task show --json` | 成功: 結果を出し、文を消し、読み直す。失敗: `task` の出力を出し、文を残し、読み直さない。タブを閉じていたら通知 |
+| 済んだあと | ボードの更新(`--max-age 0`)、`task show --json` | 成功: 結果を出し、差し戻しとメモは文を消し、ボードを読み直してから次へ進むか今のカードを読み直す(それまでボタンと欄は使えない)。読み直しに失敗したら結果を出した画面のまま。失敗: `task` の出力を出し、文を残し、読み直さない。タブを閉じていたら通知 |
+| 次へ進む | 次のカードの `task show <id> --json` | `movesOn`: `start` 以外の操作で、カードが In review、wait for merge、Blocked、Backlog のとき。`nextToDecide`: 操作の前の要対応の並びで今のカードの次から、読み直したあとも要対応のもの(あとから来たカードは後ろ。最後の次は先頭)。なければ今のカードのまま。次のカードのタブがあれば前に出し、今のタブのコメント欄に文があれば次は新しいタブ、ほかは同じタブを次のカードにする。ボードが読めないときは進まない。画面の知らせには `card` が付き、今のカードと違うものは捨てる |
 
 - 画面が読むのは同梱の `decide.js` と `decide.css` だけ(CSP の `script-src` は nonce)。Markdown は `markdown.api.render`
   (なければ `<pre>` の文字)で、その HTML からスクリプト、フォーム、枠、`on*` 属性、`javascript:` のリンクを除く(`clean`)
 - 画面からの知らせ(`tick`、`draft`、`act`、`open`、`command`)は形を確かめてから使う。`open` は `https:` だけ、`command` は
-  `goal`、`changes`、`log`、`reload` だけ
+  `goal`、`changes`、`log`、`reload` だけ(`card` が今のカードと違う知らせは何もしない)
 - 拡張は手元のファイルを書かない(書くのは `task`)。チェックは Kiro の globalState で、task-hub のファイルではない
 
 ## 6. 並行と所有

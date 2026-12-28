@@ -1,8 +1,8 @@
 // The task-hub board in Kiro IDE (or VS Code): a view in its own activity bar container, and a status bar entry.
 // No LLM: it runs `task list` (read only) every minute and shows what it printed, with what task-hub's own files
 // (events.jsonl, metrics.jsonl) say about the cards. Above the list, the Claude Code mod's ship and its badges.
-// A card's Goal, Changes and Log open in read-only editor tabs (src/tabs.ts). A card waiting on you opens in the
-// decision view (src/decide.ts), whose buttons run `task merge`, `task send-back` and `task comment` when you press them.
+// A card's Goal, Changes and Log open in read-only editor tabs (src/tabs.ts). A card opens in the decision view
+// (src/decide.ts), whose buttons run `task merge`, `task send-back`, `task comment` and the like when you press them.
 import * as vscode from 'vscode'
 import { randomBytes } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
@@ -82,10 +82,11 @@ class BoardView implements vscode.TreeDataProvider<Node> {
     }
     if (node.link) item.command = { command: OPEN, title: 'PR を開く', arguments: [node.link] }
     // the Goal, Changes and Log actions (package.json menus), and Decide on a card waiting on you
-    // Backlog also has Start and Cancel, Blocked Cancel (package.json menus)
+    // Backlog also has Start and Cancel, Blocked Cancel; Backlog, Ready and In progress open in the same view
     if (node.task) {
       item.contextValue = node.col === 'Backlog' ? 'taskHub.card.backlog' : node.col === 'Blocked' ? 'taskHub.card.decide.blocked'
-        : node.decide ? 'taskHub.card.decide' : 'taskHub.card'
+        : node.decide ? 'taskHub.card.decide' : node.col === 'Ready' || node.col === 'In progress' ? 'taskHub.card.note'
+          : 'taskHub.card'
     }
     return item
   }
@@ -181,11 +182,14 @@ export function activate(context: vscode.ExtensionContext, run: Run = runTaskLis
   const bar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100)
   bar.command = `${VIEW}.focus`
 
+  let boardRead = (): void => {} // the open card views: set by registerDecide below
+
   // The status bar entry is always shown (bar.show() below); its text names Blocked as 止まりN whenever the counts
   // line has Blocked=N with N > 0 (summary() in parse.ts).
   const show = (board: Board | null, more: Details = {}): void => {
     provider.show(board, more)
     ship.show(board)
+    boardRead()
     view.description = board ? `${board.checkedAt} 時点` : ''
     view.badge = badge(board)
     const s = statusBar(board)
@@ -228,8 +232,11 @@ export function activate(context: vscode.ExtensionContext, run: Run = runTaskLis
     vscode.window.registerWebviewViewProvider(SHIP, ship),
     { dispose: () => { clearInterval(timer); clearInterval(frames) } })
   registerTabs(context, () => provider.board?.cards ?? [])
-  registerDecide(context, () => groups(provider.board?.cards ?? [], provider.more).flatMap(g => g.cards), () => refresh(true),
-    async () => (await read()).events, exec)
+  const grouped = () => groups(provider.board?.cards ?? [], provider.more)
+  boardRead = registerDecide(context, () => grouped().flatMap(g => g.cards),
+    () => provider.board && !provider.board.error
+      ? (grouped().find(g => g.key === 'needs-you')?.cards ?? []).map(c => c.id) : undefined,
+    () => refresh(true), async () => (await read()).events, exec)
   void refresh()
 }
 

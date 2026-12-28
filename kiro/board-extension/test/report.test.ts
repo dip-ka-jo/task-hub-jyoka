@@ -5,7 +5,7 @@ import { test } from 'node:test'
 
 import {
   ACTIONS, ROW_ACTIONS, applies, shows, startNote, argsOf, asTicks, commandLine, confirms, decidable, parseReport, parseShow, prIn, prStays, takesText, tickedOf,
-  withTick,
+  withTick, leftText, movesOn, nextToDecide,
 } from '../src/report.ts'
 import type { Action } from '../src/report.ts'
 import { clean, markdownOf, page } from '../src/page.ts'
@@ -215,6 +215,20 @@ test('チェック: カードごとに最新のレポートの分だけ、文で
   assert.deepEqual(tickedOf(all, '13', 't9'), ['other'], 'other tasks are kept')
   assert.deepEqual(asTicks({ 12: { reported: 't', ticked: ['a', 3] }, 13: 'broken', 14: { ticked: [] } }),
     { 12: { reported: 't', ticked: ['a'] } }, 'what is not one reads as nothing')
+})
+
+test('次のカード: 並びの次、最後の次は先頭。要対応でなくなったカードは飛ばし、新しいカードは後ろ', () => {
+  assert.equal(nextToDecide(['1', '2', '3'], ['1', '3'], '2'), '3')
+  assert.equal(nextToDecide(['1', '2', '3'], ['1', '2'], '3'), '1')
+  assert.equal(nextToDecide(['1', '2', '3'], ['1', '4'], '2'), '4')
+  assert.equal(nextToDecide(['1', '2'], ['1', '2'], '9'), '1') // not one of them (wait for merge): from the top
+  assert.equal(nextToDecide(['1'], ['1'], '1'), undefined)
+  assert.deepEqual(['In review', 'Blocked', 'wait for merge', 'Backlog', 'Ready', 'In progress › agent'].map(s => movesOn('note', s)),
+    [true, true, true, true, false, false])
+  assert.equal(movesOn('start', 'Backlog'), false)
+  assert.equal(leftText(['1', '2', '3'], '2'), 'ほかに判断を待つカード: あと 2 枚')
+  assert.equal(leftText(['2'], '2'), 'ほかに判断を待つカードはありません')
+  assert.equal(leftText(undefined, '2'), '') // the board could not be read: nothing is claimed
 })
 
 const ASSETS = { csp: 'vscode-webview://x', nonce: 'n0nce', script: 'vscode-webview://x/decide.js', style: 'vscode-webview://x/decide.css' }
