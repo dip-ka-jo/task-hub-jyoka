@@ -14,6 +14,7 @@ use std::{env, fs, thread};
 mod art;
 mod decide;
 mod gate;
+mod report;
 mod tui;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION"); // task-rs's own version, not task-hub's
