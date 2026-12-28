@@ -570,6 +570,8 @@ GitHub Actions の Windows(`windows-latest`)で、`tests/test_windows.py` が次
 - 上のインストーラのテストを、管理者でない標準のユーザーでも動かします(GitHub Actions の Windows は管理者なので、
   そのままでは管理者権限が要ることに気づけないため。`tests/ci/as-standard-user.ps1`)。そのユーザーが、自分の
   サインインで始まるタスク(常駐と Slackトリアージの起動キー)をタスク スケジューラに登録できることも確かめます
+- インストーラが、日本語と空白のあるユーザーフォルダーの下の `kiro.cmd`(偽物)で、同じく空白のある `%TEMP%` に落とした
+  `.vsix` を入れられること
 - Kiro のボードの拡張が `~\.local\bin\task.cmd` で `task list` を動かせること(ホームに空白と日本語があっても)と、
   `tar.exe` で作った `.vsix` の中身。Kiro の画面に出ることは、手順 10 の 13 で確かめます
 - 版を出す前に、本物の GitHub の試験用ボードで、カードを 1 枚 PR まで進めます(ボタンで動かす。

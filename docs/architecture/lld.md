@@ -1426,9 +1426,10 @@ GitHub と話す呼び出しは `run(..., timeout=)` で時間を区切ります
   一時的なユーザーフォルダー、偽物の GitHub Releases(手元の HTTP サーバー)、HKCU の下のテスト用の鍵を
   ユーザーとマシンの環境(PATH)にして動かし、本物の PATH を変えない。CI の `standard-user` のジョブは、同じテストを
   管理者でない標準のユーザーで動かす(`tests/ci/as-standard-user.ps1`。タスク スケジューラでそのユーザーとして)。
-  Kiro の CLI は偽物の `kiro.exe`(`TASK_TEST_IDE_CLIS`。空の値は PowerShell から見えないので、テストは「ない」を
-  存在しないパスで表す)で、日本語と空白のあるユーザーフォルダーでも、拡張の追加、外した拡張が戻らないこと、失敗しても
-  進むこと、アンインストールを確かめる
+  Kiro の CLI は、ユーザーフォルダーの下の `AppData\Local\Programs\Kiro\bin\kiro.cmd` に置く偽物(`TASK_TEST_IDE_CLIS`。
+  空の値は PowerShell から見えないので、テストは「ない」を存在しないパスで表す)。`%TEMP%` も同じフォルダーの下にする。
+  拡張の追加、外した拡張が戻らないこと、失敗しても進むこと、アンインストールを確かめる。拡張の追加は、日本語と空白の
+  あるユーザーフォルダーで動かし、`kiro.cmd` が受け取った `.vsix` の場所が元のままかも見る
 - `tests/live_board.py`: テストではない。本物の GitHub の試験用ボードで、カードを 1 枚 PR まで進めて片付ける
   (windows.yml の `live`。ボタンで動かす。[release.md](../release.md#windows-を本物のボードで確かめる))
 - `tests/ci/scope.py`: CI のジョブの最初のステップ。PR が変えたファイル(base との分かれ目から。名前の変更は前と後の両方)が
