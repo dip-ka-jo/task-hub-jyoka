@@ -1550,6 +1550,12 @@ impl App {
                 if !v.is_empty() {
                     lines.push(field(k, v));
                 }
+                if k == "reason" {
+                    // the options of a Blocked question, right under it; each is already numbered
+                    for item in d["choices"].as_array().into_iter().flatten() {
+                        lines.push(Line::from(super::shown(item)));
+                    }
+                }
             }
             for item in d["review"].as_array().into_iter().flatten() {
                 lines.push(Line::from(format!("• {}", super::shown(item))));
@@ -1902,7 +1908,13 @@ mod tests {
             let [head, body] = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(f.area());
             r.draw(f, head, body);
         }).unwrap().buffer.clone();
-        let row = |y: u16| {
+        let mut rows = screen(&buf);
+        (rows.remove(0), rows)
+    }
+
+    /// The rows of a drawn screen, as text.
+    fn screen(buf: &ratatui::buffer::Buffer) -> Vec<String> {
+        (0..buf.area.height).map(|y| {
             let mut s = String::new();
             let mut x = 0;
             while x < buf.area.width {
@@ -1911,8 +1923,50 @@ mod tests {
                 x += UnicodeWidthStr::width(sym).max(1) as u16;
             }
             s.trim_end().to_string()
+        }).collect()
+    }
+
+    /// The rows of the details pane under its "digest of" line, for a card whose newest event has this digest.
+    fn digest_rows(digest: Value, width: u16) -> Vec<String> {
+        let mut app = App {
+            board: vec![Task { status: "Blocked".into(), ..task("goal") }], age: 0.0, changed: false, error: String::new(),
+            events: vec![serde_json::json!({"id": "5", "event": "Blocked", "time": "2026-12-27T05:30:00Z", "digest": digest})],
+            selected: ListState::default().with_selected(Some(0)), details: 0, details_page: 1, reader: None,
+            status: String::new(), alert: false, offset: 0, seen: [None; 5], gate: Gate::load(), loaded_at: 0.0,
+            fetching: None, confirm: None, launch: None, quit: false,
         };
-        (row(0), (1..buf.area.height).map(row).collect())
+        let mut term = Terminal::new(TestBackend::new(width, 40)).unwrap();
+        let buf = term.draw(|f| app.draw_details(f, f.area())).unwrap().buffer.clone();
+        let rows: Vec<String> = screen(&buf).iter().map(|r| r.trim_matches('│').trim_end().to_string()).collect();
+        let at = rows.iter().position(|r| r.starts_with("digest of Blocked")).unwrap_or_else(|| panic!("{rows:#?}"));
+        rows[at + 1..rows.len() - 1].iter().filter(|r| !r.is_empty()).cloned().collect()
+    }
+
+    #[test]
+    fn the_details_show_the_options_of_a_blocked_question_under_it() {
+        let digest = serde_json::json!({
+            "reason": "Should an empty name block saving?",
+            "choices": ["1. Block it and show an error under the field (recommended)", "2. 名前を「無題」にして保存する"],
+            "check": "Open the signup page", "review": ["the form"]});
+        assert_eq!(digest_rows(digest.clone(), 80), [
+            "reason    Should an empty name block saving?",
+            "1. Block it and show an error under the field (recommended)",
+            "2. 名前を「無題」にして保存する",
+            "check     Open the signup page",
+            "• the form"]);
+        // in a narrow pane a long option goes on under its text
+        let rows = digest_rows(digest, 42);
+        let at = rows.iter().position(|r| r.starts_with("1. ")).unwrap_or_else(|| panic!("{rows:#?}"));
+        assert_eq!(rows[at..at + 3], ["1. Block it and show an error under the", "   field (recommended)",
+                                      "2. 名前を「無題」にして保存する"], "{rows:#?}");
+    }
+
+    #[test]
+    fn the_details_of_a_digest_without_options_are_only_its_other_lines() {
+        let digest = serde_json::json!({"verdict": "pass", "reason": "need a key", "check": "Open the page",
+                                        "review": ["the form", "the key"]});
+        assert_eq!(digest_rows(digest, 80), ["verdict   pass", "reason    need a key", "check     Open the page",
+                                             "• the form", "• the key"]);
     }
 
     #[test]
