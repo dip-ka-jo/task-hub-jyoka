@@ -80,6 +80,10 @@ what it waits for and its last event.
 
 These lines follow config.ini and `readiness.json` as they change, and never call GitHub.
 
+Under them comes the digest of the card's newest event that has one. When a Blocked card's question has numbered
+options, they are listed under the question (`reason`), one per line. The TUI only shows them: answer with
+`task send-back <id> --choice <n>`.
+
 At the bottom of the board, a small pixel art and a line to cheer you on, a different one each day (it changes at
 local midnight). It shows only in the rows the cards leave free, so it never takes a card's row.
 
